@@ -15,6 +15,7 @@ interface ResultParams {
   pieceId: string;
   source: string;
   baseUrl: string;
+  demo: string;
 }
 
 @Entry
@@ -25,8 +26,13 @@ struct HomePage {
   @State connected: boolean = false;
   @State useBoard: boolean = false;
   @State pieces: PieceInfo[] = [];
+  @State customPieces: PieceInfo[] = [];
   @State stats: RecordStats = { total: 0, accept: 0, veto: 0, today: 0 };
   @State recent: DecisionRecord[] = [];
+  @State newOpen: boolean = false;
+  @State newId: string = '';
+  @State newName: string = '';
+  @State newDemo: string = 'P03';
 
   aboutToAppear(): void {
     this.loadUrl();
@@ -76,14 +82,107 @@ struct HomePage {
     if (ctx === undefined) {
       return;
     }
+    let builtin: PieceInfo[] = [];
     try {
       const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync('mock/pieces.json');
       const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
       const data: PiecesFile = JSON.parse(text) as PiecesFile;
-      this.pieces = data.pieces;
+      builtin = data.pieces;
     } catch (e) {
-      this.pieces = [];
+      builtin = [];
     }
+    this.customPieces = this.loadCustomPieces(ctx);
+    this.pieces = builtin.concat(this.customPieces);
+  }
+
+  private loadCustomPieces(ctx: common.Context): PieceInfo[] {
+    try {
+      const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'shizhui_pieces' });
+      const raw: string = store.getSync('custom', '[]') as string;
+      return JSON.parse(raw) as PieceInfo[];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  private persistCustomPieces(ctx: common.Context): void {
+    try {
+      const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'shizhui_pieces' });
+      store.putSync('custom', JSON.stringify(this.customPieces));
+      store.flush().catch(() => {
+      });
+    } catch (e) {
+    }
+  }
+
+  /** 取下一个可用片号：扫描已有 P 数字编号，取 max+1；非 P 编号忽略 */
+  private suggestNextId(): string {
+    const re: RegExp = new RegExp('^P(\\d+)$');
+    let max: number = 0;
+    for (let i = 0; i < this.pieces.length; i++) {
+      const m: RegExpMatchArray | null = this.pieces[i].id.match(re);
+      if (m !== null) {
+        const n: number = Number.parseInt(m[1], 10);
+        if (n > max) {
+          max = n;
+        }
+      }
+    }
+    const next: number = max + 1;
+    return 'P' + (next < 10 ? '0' + next.toString() : next.toString());
+  }
+
+  private openNew(): void {
+    this.newId = this.suggestNextId();
+    this.newName = '';
+    this.newDemo = 'P03';
+    this.newOpen = true;
+  }
+
+  private validId(id: string): boolean {
+    if (id.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < id.length; i++) {
+      const c: string = id.charAt(i);
+      const ok: boolean = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c === '_' || c === '-';
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private saveNew(): void {
+    const ctx: common.Context | undefined = this.hostContext();
+    if (ctx === undefined) {
+      return;
+    }
+    const id: string = this.newId.trim().toUpperCase();
+    if (!this.validId(id)) {
+      promptAction.showToast({ message: '片号只能用字母、数字、- 和 _', duration: 2000 });
+      return;
+    }
+    for (let i = 0; i < this.pieces.length; i++) {
+      if (this.pieces[i].id === id) {
+        promptAction.showToast({ message: `片号 ${id} 已存在`, duration: 2000 });
+        return;
+      }
+    }
+    const name: string = this.newName.trim().length > 0 ? this.newName.trim() : '自定义碎片';
+    const piece: PieceInfo = {
+      id: id,
+      name: name,
+      candidates: 3,
+      demo: this.newDemo,
+      custom: true
+    };
+    this.customPieces.push(piece);
+    this.persistCustomPieces(ctx);
+    this.pieces = this.pieces.concat([piece]);
+    this.newOpen = false;
+    promptAction.showToast({ message: `已新建 ${id}`, duration: 1500 });
   }
 
   private refresh(): void {
@@ -112,7 +211,8 @@ struct HomePage {
     const params: ResultParams = {
       pieceId: piece.id,
       source: this.useBoard ? 'BOARD' : 'MOCK',
-      baseUrl: this.boardUrl
+      baseUrl: this.boardUrl,
+      demo: piece.demo === undefined ? '' : piece.demo
     };
     router.pushUrl({ url: 'pages/ResultPage', params: params });
   }
@@ -272,6 +372,85 @@ struct HomePage {
   }
 
   @Builder
+  newPieceForm() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        TextInput({ text: this.newId, placeholder: '片号 P08' })
+          .fontSize(12)
+          .height(34)
+          .width(110)
+          .backgroundColor('#F5F6F8')
+          .borderRadius(8)
+          .onChange((v: string) => {
+            this.newId = v;
+          })
+        TextInput({ text: this.newName, placeholder: '名称（可选）' })
+          .fontSize(12)
+          .height(34)
+          .layoutWeight(1)
+          .backgroundColor('#F5F6F8')
+          .borderRadius(8)
+          .onChange((v: string) => {
+            this.newName = v;
+          })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        Text('演示数据')
+          .fontSize(12)
+          .fontColor('#8A8F99')
+        this.demoChip('P03')
+        this.demoChip('P07')
+        this.demoChip('P01')
+        Blank()
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        Button('保存')
+          .fontSize(12)
+          .height(32)
+          .layoutWeight(1)
+          .backgroundColor('#4C8DFF')
+          .fontColor('#FFFFFF')
+          .onClick(() => {
+            this.saveNew();
+          })
+        Button('取消')
+          .fontSize(12)
+          .height(32)
+          .width(80)
+          .backgroundColor('#F0F1F4')
+          .fontColor('#5B6270')
+          .onClick(() => {
+            this.newOpen = false;
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(10)
+    .borderRadius(10)
+    .backgroundColor('#F8F9FB')
+    .margin({ bottom: 6 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  demoChip(label: string) {
+    Text(label)
+      .fontSize(11)
+      .fontColor(this.newDemo === label ? '#FFFFFF' : '#5B6270')
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .borderRadius(10)
+      .backgroundColor(this.newDemo === label ? '#4C8DFF' : '#EEF0F3')
+      .onClick(() => {
+        this.newDemo = label;
+      })
+  }
+
+  @Builder
   piecesCard() {
     Column({ space: 2 }) {
       Row() {
@@ -283,9 +462,20 @@ struct HomePage {
         Text('演示数据 · ' + this.pieces.length + ' 片')
           .fontSize(11)
           .fontColor('#8A8F99')
+        Text('＋ 新建')
+          .fontSize(12)
+          .fontColor('#4C8DFF')
+          .padding({ left: 10, right: 2, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.openNew();
+          })
       }
       .width('100%')
       .padding({ bottom: 6 })
+
+      if (this.newOpen) {
+        this.newPieceForm()
+      }
 
       if (this.pieces.length === 0) {
         Text('未找到内置演示数据（rawfile/mock/pieces.json）')
@@ -304,7 +494,8 @@ struct HomePage {
               Text(piece.name)
                 .fontSize(13)
                 .fontColor('#1B1F26')
-              Text(piece.candidates + ' 个候选')
+              Text(piece.custom === true ? '自定义 · 演示数据 ' + (piece.demo === undefined ? '' : piece.demo) :
+                piece.candidates + ' 个候选')
                 .fontSize(11)
                 .fontColor('#8A8F99')
             }

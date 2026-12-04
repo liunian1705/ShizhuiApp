@@ -21,6 +21,7 @@ interface ResultParams {
   pieceId?: string;
   source?: string;
   baseUrl?: string;
+  demo?: string;
 }
 
 interface DetailParams {
@@ -41,6 +42,7 @@ struct ResultPage {
   @State pieceId: string = 'P03';
   @State source: string = 'MOCK';
   @State baseUrl: string = DEFAULT_BOARD_URL;
+  @State demo: string = '';
   @State result: MatchResult = {
     piece_id: 'P03',
     generated_at: '',
@@ -62,6 +64,9 @@ struct ResultPage {
       }
       if (params.baseUrl !== undefined && params.baseUrl.length > 0) {
         this.baseUrl = params.baseUrl;
+      }
+      if (params.demo !== undefined && params.demo.length > 0) {
+        this.demo = params.demo;
       }
     }
     this.isWide = this.computeWide();
@@ -120,7 +125,20 @@ struct ResultPage {
       return;
     } catch (e) {
     }
-    // 该片没有演示数据：回落到 P03
+    // 自定义碎片：没有自己的数据文件，用创建时选择的演示数据组
+    if (this.demo.length > 0) {
+      try {
+        const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(`mock/candidates_${this.demo}.json`);
+        const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
+        this.result = JSON.parse(text) as MatchResult;
+        this.hint = `自定义碎片 ${this.pieceId} · 使用 ${this.demo} 的演示数据`;
+        return;
+      } catch (e) {
+        this.hint = `没有 ${this.demo} 的演示数据，检查 rawfile/mock/candidates_${this.demo}.json`;
+        return;
+      }
+    }
+    // 内置碎片但文件缺失：回落到 P03
     try {
       const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync('mock/candidates_P03.json');
       const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
