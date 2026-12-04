@@ -1,0 +1,24 @@
+# ---------- HarmonyOS / DevEco Studio 生成物 ----------
+/node_modules/
+/oh_modules/
+/local.properties
+/.idea/
+/.hvigor/
+/.sign/
+/.appanalyzer/
+/_offline/
+/_tools/
+**/build/
+**/.preview/
+**/.test/
+**/.cxx/
+
+# ---------- 构建产物（不要提交） ----------
+*.hap
+*.hsp
+*.app
+*.log
+
+# ---------- 系统 ----------
+.DS_Store
+Thumbs.db
