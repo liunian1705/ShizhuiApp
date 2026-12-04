@@ -4,7 +4,8 @@
  */
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
-import { DecisionRecord, RecordStats } from '../model/Records';
+import { DecisionRecord, RecordStats, ReasonCount, PieceStat } from '../model/Records';
+import { VETO_REASONS } from '../model/Candidate';
 
 const STORE_NAME: string = 'shizhui_records';
 const KEY: string = 'records';
@@ -64,6 +65,48 @@ export class RecordStore {
       }
     }
     return { total: list.length, accept: accept, veto: veto, today: todayCount };
+  }
+
+  /** 否决理由分布：固定四条理由，没出现的计 0 */
+  static reasonStats(ctx: common.Context): ReasonCount[] {
+    const list: DecisionRecord[] = RecordStore.list(ctx);
+    const result: ReasonCount[] = [];
+    for (let i = 0; i < VETO_REASONS.length; i++) {
+      result.push({ reason: VETO_REASONS[i], count: 0 });
+    }
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].action !== 'VETO') {
+        continue;
+      }
+      for (let j = 0; j < result.length; j++) {
+        if (result[j].reason === list[i].reason) {
+          result[j].count++;
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  /** 按碎片汇总：每片多少条记录、最近一次处理时间（列表按时间倒序） */
+  static pieceStats(ctx: common.Context): PieceStat[] {
+    const list: DecisionRecord[] = RecordStore.list(ctx);
+    const result: PieceStat[] = [];
+    for (let i = 0; i < list.length; i++) {
+      let found: number = -1;
+      for (let j = 0; j < result.length; j++) {
+        if (result[j].piece_id === list[i].piece_id) {
+          found = j;
+          break;
+        }
+      }
+      if (found >= 0) {
+        result[found].total++;
+      } else {
+        result.push({ piece_id: list[i].piece_id, total: 1, lastTime: list[i].time });
+      }
+    }
+    return result;
   }
 
   static dateKey(d: Date): string {

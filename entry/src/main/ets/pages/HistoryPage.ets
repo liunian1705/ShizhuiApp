@@ -1,10 +1,10 @@
 /**
- * 历史页：接受/否决记录、统计、导出 CSV、清空
+ * 历史页：处理记录、接受率、否决理由分布、按碎片汇总、导出 CSV、清空
  * 对应《实施指南》9.6「否决理由能导出 CSV」
  */
 import { router, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
-import { DecisionRecord, RecordStats } from '../model/Records';
+import { DecisionRecord, RecordStats, ReasonCount, PieceStat } from '../model/Records';
 import { RecordStore } from '../common/RecordStore';
 import { CsvExport } from '../common/CsvExport';
 
@@ -13,6 +13,8 @@ import { CsvExport } from '../common/CsvExport';
 struct HistoryPage {
   @State records: DecisionRecord[] = [];
   @State stats: RecordStats = { total: 0, accept: 0, veto: 0, today: 0 };
+  @State reasons: ReasonCount[] = [];
+  @State pieces: PieceStat[] = [];
 
   aboutToAppear(): void {
     this.load();
@@ -29,6 +31,25 @@ struct HistoryPage {
     }
     this.records = RecordStore.list(ctx);
     this.stats = RecordStore.stats(ctx);
+    this.reasons = RecordStore.reasonStats(ctx);
+    this.pieces = RecordStore.pieceStats(ctx);
+  }
+
+  private acceptRate(): string {
+    if (this.stats.total === 0) {
+      return '—';
+    }
+    return (this.stats.accept / this.stats.total * 100).toFixed(0) + '%';
+  }
+
+  private maxReasonCount(): number {
+    let max: number = 1;
+    for (let i = 0; i < this.reasons.length; i++) {
+      if (this.reasons[i].count > max) {
+        max = this.reasons[i].count;
+      }
+    }
+    return max;
   }
 
   private async exportCsv(): Promise<void> {
@@ -80,37 +101,46 @@ struct HistoryPage {
   build() {
     Column() {
       this.headerView()
-      Column({ space: 12 }) {
-        this.statsRow()
-        this.listCard()
-        Row({ space: 10 }) {
-          Button('导出 CSV')
-            .layoutWeight(1)
-            .height(42)
-            .fontSize(14)
-            .backgroundColor('#4C8DFF')
-            .fontColor('#FFFFFF')
-            .onClick(() => {
-              this.exportCsv();
-            })
-          Button('清空')
-            .width(96)
-            .height(42)
-            .fontSize(14)
-            .backgroundColor('#FFFFFF')
-            .fontColor('#C0392B')
-            .onClick(() => {
-              this.confirmClear();
-            })
+      Scroll() {
+        Column({ space: 12 }) {
+          this.statsRow()
+          this.reasonCard()
+          this.pieceCard()
+          this.recordsCard()
         }
         .width('100%')
+        .padding({ bottom: 12 })
       }
       .layoutWeight(1)
       .width('100%')
+      .scrollBar(BarState.Off)
+
+      Row({ space: 10 }) {
+        Button('导出 CSV')
+          .layoutWeight(1)
+          .height(42)
+          .fontSize(14)
+          .backgroundColor('#4C8DFF')
+          .fontColor('#FFFFFF')
+          .onClick(() => {
+            this.exportCsv();
+          })
+        Button('清空')
+          .width(96)
+          .height(42)
+          .fontSize(14)
+          .backgroundColor('#FFFFFF')
+          .fontColor('#C0392B')
+          .onClick(() => {
+            this.confirmClear();
+          })
+      }
+      .width('100%')
+      .padding({ top: 8 })
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 14, right: 14, top: 8, bottom: 10 })
+    .padding({ left: 14, right: 14, top: 8 })
     .backgroundColor('#F5F6F8')
   }
 
@@ -142,7 +172,9 @@ struct HistoryPage {
   statsRow() {
     Row() {
       this.statCell('今日', this.stats.today.toString(), '#1B1F26')
-      this.statCell('接受', this.stats.accept.toString(), '#2E9E6B')
+      Divider().vertical(true).height(28).color('#EEF0F3')
+      this.statCell('接受率', this.acceptRate(), '#2E9E6B')
+      Divider().vertical(true).height(28).color('#EEF0F3')
       this.statCell('否决', this.stats.veto.toString(), '#C0392B')
     }
     .width('100%')
@@ -166,8 +198,115 @@ struct HistoryPage {
   }
 
   @Builder
-  listCard() {
-    Column() {
+  reasonCard() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('否决理由分布')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#1B1F26')
+        Blank()
+        Text('共 ' + this.stats.veto + ' 条否决')
+          .fontSize(11)
+          .fontColor('#8A8F99')
+      }
+      .width('100%')
+
+      ForEach(this.reasons, (item: ReasonCount) => {
+        Row({ space: 8 }) {
+          Text(item.reason)
+            .fontSize(12)
+            .fontColor('#5B6270')
+            .width(72)
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width('100%')
+              .height(8)
+              .borderRadius(4)
+              .backgroundColor('#EEF0F3')
+            Row()
+              .width(`${item.count / this.maxReasonCount() * 100}%`)
+              .height(8)
+              .borderRadius(4)
+              .backgroundColor(item.count > 0 ? '#C0392B' : '#EEF0F3')
+          }
+          .layoutWeight(1)
+          .height(8)
+          Text(item.count.toString())
+            .fontSize(12)
+            .fontColor('#1B1F26')
+            .width(24)
+            .textAlign(TextAlign.End)
+        }
+        .width('100%')
+      }, (item: ReasonCount) => item.reason)
+    }
+    .width('100%')
+    .padding(14)
+    .borderRadius(14)
+    .backgroundColor('#FFFFFF')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  pieceCard() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('最近处理碎片')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#1B1F26')
+        Blank()
+        Text(this.pieces.length + ' 片')
+          .fontSize(11)
+          .fontColor('#8A8F99')
+      }
+      .width('100%')
+
+      if (this.pieces.length === 0) {
+        Text('还没有处理过碎片')
+          .fontSize(12)
+          .fontColor('#8A8F99')
+      } else {
+        ForEach(this.pieces.slice(0, 6), (p: PieceStat) => {
+          Row({ space: 8 }) {
+            Text(p.piece_id)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#4C8DFF')
+              .width(50)
+            Text(p.total + ' 条记录')
+              .fontSize(11)
+              .fontColor('#8A8F99')
+            Blank()
+            Text(p.lastTime.substring(5, 16))
+              .fontSize(10)
+              .fontColor('#B9BEC7')
+          }
+          .width('100%')
+        }, (p: PieceStat) => p.piece_id)
+      }
+    }
+    .width('100%')
+    .padding(14)
+    .borderRadius(14)
+    .backgroundColor('#FFFFFF')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  recordsCard() {
+    Column({ space: 0 }) {
+      Row() {
+        Text('全部记录')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#1B1F26')
+        Blank()
+      }
+      .width('100%')
+      .padding({ bottom: 4 })
+
       if (this.records.length === 0) {
         Column({ space: 6 }) {
           Text('还没有处理记录')
@@ -178,54 +317,48 @@ struct HistoryPage {
             .fontColor('#B9BEC7')
         }
         .width('100%')
-        .padding(24)
+        .padding(20)
       } else {
-        List({ space: 0 }) {
-          ForEach(this.records, (r: DecisionRecord) => {
-            ListItem() {
-              Column({ space: 4 }) {
-                Row({ space: 8 }) {
-                  Text(r.piece_id + ' × ' + r.candidate_id)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#1B1F26')
-                  Text(r.action === 'ACCEPT' ? '接受' : '否决')
-                    .fontSize(11)
-                    .fontColor(r.action === 'ACCEPT' ? '#2E9E6B' : '#C0392B')
-                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                    .borderRadius(6)
-                    .backgroundColor(r.action === 'ACCEPT' ? '#E8F6EF' : '#FDEDEB')
-                  Blank()
-                  Text(r.score.toFixed(3))
-                    .fontSize(12)
-                    .fontColor('#5B6270')
-                }
-                .width('100%')
-                Row() {
-                  Text(r.reason)
-                    .fontSize(11)
-                    .fontColor('#8A8F99')
-                  Blank()
-                  Text(r.time)
-                    .fontSize(10)
-                    .fontColor('#B9BEC7')
-                }
-                .width('100%')
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 10, left: 14, right: 14 })
+        ForEach(this.records, (r: DecisionRecord) => {
+          Column({ space: 4 }) {
+            Row({ space: 8 }) {
+              Text(r.piece_id + ' × ' + r.candidate_id)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#1B1F26')
+              Text(r.action === 'ACCEPT' ? '接受' : '否决')
+                .fontSize(11)
+                .fontColor(r.action === 'ACCEPT' ? '#2E9E6B' : '#C0392B')
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(6)
+                .backgroundColor(r.action === 'ACCEPT' ? '#E8F6EF' : '#FDEDEB')
+              Blank()
+              Text(r.score.toFixed(3))
+                .fontSize(12)
+                .fontColor('#5B6270')
             }
-          }, (r: DecisionRecord) => r.time + r.candidate_id)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
+            .width('100%')
+            Row() {
+              Text(r.reason)
+                .fontSize(11)
+                .fontColor('#8A8F99')
+              Blank()
+              Text(r.time)
+                .fontSize(10)
+                .fontColor('#B9BEC7')
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding({ top: 10, bottom: 10 })
+          Divider().color('#F5F6F8')
+        }, (r: DecisionRecord) => r.time + r.candidate_id)
       }
     }
-    .layoutWeight(1)
     .width('100%')
+    .padding(14)
     .borderRadius(14)
     .backgroundColor('#FFFFFF')
-    .clip(true)
+    .alignItems(HorizontalAlign.Start)
   }
 }

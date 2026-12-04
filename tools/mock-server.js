@@ -202,6 +202,11 @@ const server = http.createServer(function (req, res) {
     return;
   }
 
+  if (req.method === 'GET' && p === '/version') {
+    sendJson(res, 200, { version: 'mock-1.0.0', name: 'shizhui-mock' });
+    return;
+  }
+
   if (req.method === 'GET' && p === '/api/state') {
     sendJson(res, 200, state());
     return;

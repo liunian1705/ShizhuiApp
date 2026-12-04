@@ -6,6 +6,7 @@ export interface PieceInfo {
   candidates: number;
   demo?: string;    // 自定义碎片关联的演示数据（P03/P07/P01）
   custom?: boolean;
+  created?: string; // 自定义碎片的创建日期 YYYY-MM-DD
 }
 
 export interface PiecesFile {

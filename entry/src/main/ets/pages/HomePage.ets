@@ -10,6 +10,7 @@ import { PieceInfo, PiecesFile } from '../model/Piece';
 import { DecisionRecord, RecordStats } from '../model/Records';
 import { RecordStore } from '../common/RecordStore';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
 
 interface ResultParams {
   pieceId: string;
@@ -24,6 +25,8 @@ struct HomePage {
   @State boardUrl: string = DEFAULT_BOARD_URL;
   @State testing: boolean = false;
   @State connected: boolean = false;
+  @State boardVersion: string = '';
+  @State todayNew: number = 0;
   @State useBoard: boolean = false;
   @State pieces: PieceInfo[] = [];
   @State customPieces: PieceInfo[] = [];
@@ -42,6 +45,7 @@ struct HomePage {
 
   onPageShow(): void {
     this.refresh();
+    this.refreshTodayNew();
   }
 
   private hostContext(): common.Context | undefined {
@@ -93,6 +97,7 @@ struct HomePage {
     }
     this.customPieces = this.loadCustomPieces(ctx);
     this.pieces = builtin.concat(this.customPieces);
+    this.refreshTodayNew();
   }
 
   private loadCustomPieces(ctx: common.Context): PieceInfo[] {
@@ -176,11 +181,13 @@ struct HomePage {
       name: name,
       candidates: 3,
       demo: this.newDemo,
-      custom: true
+      custom: true,
+      created: RecordStore.dateKey(new Date())
     };
     this.customPieces.push(piece);
     this.persistCustomPieces(ctx);
     this.pieces = this.pieces.concat([piece]);
+    this.refreshTodayNew();
     this.newOpen = false;
     promptAction.showToast({ message: `已新建 ${id}`, duration: 1500 });
   }
@@ -202,8 +209,49 @@ struct HomePage {
     this.saveUrl();
     const ok: boolean = await MatchApi.ping(this.boardUrl);
     this.connected = ok;
+    this.boardVersion = ok ? await MatchApi.version(this.boardUrl) : '';
     this.testing = false;
     promptAction.showToast({ message: ok ? '板端已连通' : '连不上板端，已保持演示数据', duration: 2000 });
+  }
+
+  private async scanBoard(): Promise<void> {
+    const ctx: common.Context | undefined = this.hostContext();
+    if (ctx === undefined) {
+      return;
+    }
+    try {
+      const options: scanBarcode.ScanOptions = {
+        scanTypes: [scanCore.ScanType.QR_CODE],
+        enableMultiMode: false,
+        enableAlbum: false
+      };
+      const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(ctx, options);
+      let value: string = result.originalValue;
+      if (value === undefined || value.length === 0) {
+        return;
+      }
+      value = value.trim();
+      if (!value.startsWith('http://') && !value.startsWith('https://')) {
+        value = 'http://' + value;
+      }
+      this.boardUrl = value;
+      this.saveUrl();
+      promptAction.showToast({ message: '已填入板端地址', duration: 1500 });
+    } catch (e) {
+      promptAction.showToast({ message: '未完成扫码', duration: 1500 });
+    }
+  }
+
+  private refreshTodayNew(): void {
+    const today: string = RecordStore.dateKey(new Date());
+    let n: number = 0;
+    for (let i = 0; i < this.customPieces.length; i++) {
+      const created: string | undefined = this.customPieces[i].created;
+      if (created !== undefined && created.startsWith(today)) {
+        n++;
+      }
+    }
+    this.todayNew = n;
   }
 
   private openPiece(piece: PieceInfo): void {
@@ -282,7 +330,7 @@ struct HomePage {
             .fontSize(12)
             .fontColor('#C98A00')
         } else {
-          Text(this.connected ? '已连通' : '未连接')
+          Text(this.connected ? (this.boardVersion.length > 0 ? `已连通 · ${this.boardVersion}` : '已连通') : '未连接')
             .fontSize(12)
             .fontColor(this.connected ? '#2E9E6B' : '#8A8F99')
         }
@@ -308,6 +356,15 @@ struct HomePage {
           .enabled(!this.testing)
           .onClick(() => {
             this.testConnection();
+          })
+        Button('扫码')
+          .fontSize(12)
+          .height(34)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor('#EEF3FF')
+          .fontColor('#2C62C4')
+          .onClick(() => {
+            this.scanBoard();
           })
       }
       .width('100%')
@@ -350,6 +407,8 @@ struct HomePage {
       this.statCell('接受', this.stats.accept.toString(), '#2E9E6B')
       Divider().vertical(true).height(28).color('#EEF0F3')
       this.statCell('否决', this.stats.veto.toString(), '#C0392B')
+      Divider().vertical(true).height(28).color('#EEF0F3')
+      this.statCell('今日新增', this.todayNew.toString(), '#4C8DFF')
     }
     .width('100%')
     .padding({ top: 14, bottom: 14 })

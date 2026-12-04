@@ -15,3 +15,14 @@ export interface RecordStats {
   veto: number;
   today: number;
 }
+
+export interface ReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface PieceStat {
+  piece_id: string;
+  total: number;
+  lastTime: string;
+}

@@ -5,6 +5,11 @@
 import { http } from '@kit.NetworkKit';
 import { MatchResult } from '../model/Candidate';
 
+interface BoardVersion {
+  version?: string;
+  name?: string;
+}
+
 /** 板端默认地址：演示前务必改成队友给的真实 IP:端口 */
 export const DEFAULT_BOARD_URL: string = 'http://192.168.1.100:8080';
 
@@ -39,6 +44,28 @@ export class MatchApi {
       return parsed;
     } finally {
       // 必须销毁，否则每次请求都泄漏一个 http 句柄
+      req.destroy();
+    }
+  }
+
+  /** GET /version：板端版本。板端可以不实现，失败时返回空串，页面显示「—」 */
+  static async version(baseUrl: string): Promise<string> {
+    const req = http.createHttp();
+    try {
+      const resp: http.HttpResponse = await req.request(`${baseUrl}/version`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 2000,
+        readTimeout: 2000,
+        expectDataType: http.HttpDataType.STRING
+      });
+      if (resp.responseCode !== 200) {
+        return '';
+      }
+      const obj: BoardVersion = JSON.parse(resp.result as string) as BoardVersion;
+      return obj.version === undefined ? '' : obj.version;
+    } catch (e) {
+      return '';
+    } finally {
       req.destroy();
     }
   }
