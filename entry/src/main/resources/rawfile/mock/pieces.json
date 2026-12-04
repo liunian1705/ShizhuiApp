@@ -1,0 +1,7 @@
+{
+  "pieces": [
+    { "id": "P03", "name": "灰陶罐腹片", "candidates": 3 },
+    { "id": "P07", "name": "灰陶罐口沿片", "candidates": 3 },
+    { "id": "P01", "name": "灰陶罐底片", "candidates": 3 }
+  ]
+}

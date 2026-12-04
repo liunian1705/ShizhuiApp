@@ -1,0 +1,270 @@
+#!/usr/bin/env node
+/**
+ * 拾缀 · 电脑端演示数据服务
+ *
+ * 作用：没有 RK3588 板子时，用电脑冒充板端，让手机 App 走真实的 HTTP 链路，
+ *      同时在电脑浏览器里展示同一份候选数据（答辩时投大屏）。
+ *
+ * 用法：
+ *   node tools/mock-server.js            # 默认 8080 端口
+ *   node tools/mock-server.js 9000       # 指定端口
+ *
+ * 手机 App 里填：http://<本机局域网IP>:8080
+ * 电脑浏览器打开：http://localhost:8080
+ */
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const ROOT = path.join(__dirname, '..');
+const MOCK_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'mock');
+const SECTION_DIR = path.join(MOCK_DIR, 'sections');
+const PORT = Number(process.argv[2] || process.env.PORT || 8080);
+
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function loadPieces() {
+  try {
+    return readJson(path.join(MOCK_DIR, 'pieces.json')).pieces || [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function loadCandidates(pieceId) {
+  try {
+    return readJson(path.join(MOCK_DIR, `candidates_${pieceId}.json`));
+  } catch (e) {
+    return null;
+  }
+}
+
+function state() {
+  const pieces = loadPieces().map(function (p) {
+    const data = loadCandidates(p.id);
+    return {
+      id: p.id,
+      name: p.name,
+      candidates: data ? data.candidates : [],
+      generated_at: data ? data.generated_at : '',
+      elapsed_ms: data ? data.elapsed_ms : 0
+    };
+  });
+  return { pieces: pieces, server_time: new Date().toISOString() };
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+function pct(v) {
+  return (v * 100).toFixed(1) + '%';
+}
+
+function dashboardHtml() {
+  const data = state();
+  const cards = data.pieces.map(function (p) {
+    const rows = p.candidates.map(function (c) {
+      const img = '/assets/' + c.section_img;
+      return [
+        '<tr>',
+        '<td class="rank">' + c.rank + '</td>',
+        '<td><b>' + esc(p.id) + ' × ' + esc(c.piece_id) + '</b></td>',
+        '<td class="score">' + pct(c.score) + '</td>',
+        '<td class="bars">',
+        bar('形', c.shape, '#4C8DFF'),
+        bar('纹', c.pattern, '#34C08A'),
+        bar('文', c.text, '#B07CF5'),
+        '</td>',
+        '<td>' + (c.rmse_mm !== undefined ? c.rmse_mm.toFixed(2) + ' mm' : '—') + '</td>',
+        '<td>' + (c.contact_ratio !== undefined ? c.contact_ratio.toFixed(2) : '—') + '</td>',
+        '<td><img class="section" src="' + img + '" alt="section"></td>',
+        '</tr>'
+      ].join('');
+    }).join('');
+
+    return [
+      '<section class="card">',
+      '<header><h2>' + esc(p.id) + ' <span>' + esc(p.name) + '</span></h2>',
+      '<div class="meta">板端耗时 ' + p.elapsed_ms + ' ms · 生成于 ' + esc(p.generated_at) + '</div></header>',
+      '<table><thead><tr><th>#</th><th>候选</th><th>综合分</th><th>形 / 纹 / 文</th><th>RMSE</th><th>接触</th><th>剖面</th></tr></thead>',
+      '<tbody>' + (rows || '<tr><td colspan="7">暂无数据</td></tr>') + '</tbody></table>',
+      '</section>'
+    ].join('');
+  }).join('');
+
+  const ips = lanIps().map(function (ip) { return 'http://' + ip + ':' + PORT; });
+
+  return [
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<meta http-equiv="refresh" content="5">',
+    '<title>拾缀 · 演示数据</title>',
+    '<style>',
+    'body{margin:0;background:#F5F6F8;color:#1B1F26;font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif}',
+    '.wrap{max-width:1100px;margin:0 auto;padding:24px}',
+    'h1{font-size:22px;margin:0 0 4px}',
+    '.sub{color:#8A8F99;font-size:12px;margin-bottom:16px}',
+    '.hint{background:#FFF9E6;border:1px solid #F2DDA4;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px}',
+    '.hint code{background:#fff;border:1px solid #E9ECF2;border-radius:6px;padding:2px 6px}',
+    '.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:16px;box-shadow:0 1px 2px rgba(0,0,0,.04)}',
+    '.card h2{margin:0;font-size:17px}',
+    '.card h2 span{font-size:12px;color:#8A8F99;font-weight:400;margin-left:6px}',
+    '.meta{color:#8A8F99;font-size:11px;margin:2px 0 10px}',
+    'table{width:100%;border-collapse:collapse;font-size:12px}',
+    'th{text-align:left;color:#8A8F99;font-weight:400;border-bottom:1px solid #EEF0F3;padding:6px 4px}',
+    'td{border-bottom:1px solid #F5F6F8;padding:8px 4px;vertical-align:middle}',
+    '.rank{color:#4C8DFF;font-weight:700}',
+    '.score{font-weight:700;font-size:14px}',
+    '.bars{min-width:200px}',
+    '.bar{display:flex;align-items:center;gap:6px;margin:2px 0}',
+    '.bar i{width:12px;color:#8A8F99;font-style:normal}',
+    '.bar .track{flex:1;height:6px;background:#EEF0F3;border-radius:3px;overflow:hidden}',
+    '.bar .fill{height:6px;border-radius:3px}',
+    '.bar em{width:30px;text-align:right;font-style:normal;color:#5B6270}',
+    '.section{width:150px;border-radius:6px;display:block}',
+    'footer{color:#B9BEC7;font-size:11px;text-align:center;margin:24px 0}',
+    '</style></head><body><div class="wrap">',
+    '<h1>拾缀 · 电脑端演示数据</h1>',
+    '<div class="sub">同一份数据同时供手机 App 和本页面使用 · 每 5 秒自动刷新</div>',
+    '<div class="hint">手机 App 的「板端地址」填：' + ips.map(function (u) { return '<code>' + esc(u) + '</code>'; }).join(' 或 ') + '<br>',
+    '手机需与电脑在同一局域网；Windows 首次运行可能弹防火墙提示，选择「允许访问」。</div>',
+    cards || '<div class="card">没有找到演示数据</div>',
+    '<footer>数据来源：entry/src/main/resources/rawfile/mock · 演示用，非真实板端输出</footer>',
+    '</div></body></html>'
+  ].join('');
+}
+
+function bar(label, value, color) {
+  if (value === null || value === undefined) {
+    return '<div class="bar"><i>' + label + '</i><div class="track"></div><em>—</em></div>';
+  }
+  const w = Math.max(0, Math.min(1, value)) * 100;
+  return '<div class="bar"><i>' + label + '</i><div class="track"><div class="fill" style="width:' + w + '%;background:' + color + '"></div></div><em>' + value.toFixed(2) + '</em></div>';
+}
+
+function lanIps() {
+  const out = [];
+  const ifaces = os.networkInterfaces();
+  Object.keys(ifaces).forEach(function (name) {
+    (ifaces[name] || []).forEach(function (info) {
+      if (info.family === 'IPv4' && !info.internal) {
+        out.push(info.address);
+      }
+    });
+  });
+  return out;
+}
+
+function sendJson(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Content-Length': Buffer.byteLength(body) });
+  res.end(body);
+}
+
+function serveSection(res, urlPath) {
+  // 契约里的路径形如 40_match/P03-P07/section.png，本地文件是 sections/P03-P07.png
+  const parts = urlPath.split('/').filter(Boolean);
+  const dir = parts.length >= 2 ? parts[parts.length - 2] : '';
+  const name = /^P\d+-P\d+$/.test(dir) ? dir + '.png' : path.basename(urlPath);
+  const file = path.join(SECTION_DIR, name);
+  if (!file.startsWith(SECTION_DIR) || !fs.existsSync(file)) {
+    sendJson(res, 404, { error: 'section not found' });
+    return;
+  }
+  const buf = fs.readFileSync(file);
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': buf.length, 'Cache-Control': 'no-cache' });
+  res.end(buf);
+}
+
+const server = http.createServer(function (req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  console.log(new Date().toLocaleTimeString(), req.method, p);
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+    res.end();
+    return;
+  }
+
+  if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+    const html = dashboardHtml();
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
+    res.end(html);
+    return;
+  }
+
+  if (req.method === 'GET' && p === '/api/state') {
+    sendJson(res, 200, state());
+    return;
+  }
+
+  if (req.method === 'GET' && p.startsWith('/assets/')) {
+    serveSection(res, p);
+    return;
+  }
+
+  if (req.method === 'POST' && p === '/match') {
+    let body = '';
+    req.on('data', function (chunk) { body += chunk; });
+    req.on('end', function () {
+      let pieceId = 'P03';
+      try {
+        const input = JSON.parse(body || '{}');
+        if (input.piece_id) {
+          pieceId = String(input.piece_id);
+        }
+      } catch (e) {
+      }
+      const data = loadCandidates(pieceId);
+      if (!data) {
+        sendJson(res, 404, { error: 'no mock data for ' + pieceId });
+        return;
+      }
+      const out = JSON.parse(JSON.stringify(data));
+      out.elapsed_ms = Math.floor(21000 + Math.random() * 5000);
+      out.generated_at = new Date().toISOString();
+      sendJson(res, 200, out);
+    });
+    return;
+  }
+
+  // 其余板端接口先给桩，方便 App 后续联调
+  if (req.method === 'POST' && p === '/quality') {
+    sendJson(res, 200, { pass: true, reason: '', suggestion: '', n_frames: 38 });
+    return;
+  }
+  if (req.method === 'POST' && p === '/piece/upload') {
+    sendJson(res, 200, { piece_id: 'P03', ok: true });
+    return;
+  }
+  if (req.method === 'POST' && p === '/fracture') {
+    sendJson(res, 200, { fracture_area_mm2: 1280.5, iou_est: 0.78, boundary_points: 256, path: '' });
+    return;
+  }
+  if (req.method === 'GET' && p === '/report') {
+    sendJson(res, 200, { piece_id: url.searchParams.get('piece_id') || 'P03', sections: [] });
+    return;
+  }
+
+  sendJson(res, 404, { error: 'not found' });
+});
+
+server.listen(PORT, '0.0.0.0', function () {
+  console.log('');
+  console.log('拾缀 · 演示数据服务已启动');
+  console.log('  电脑浏览: http://localhost:' + PORT);
+  lanIps().forEach(function (ip) {
+    console.log('  手机 App: http://' + ip + ':' + PORT);
+  });
+  console.log('  Ctrl+C 停止');
+  console.log('');
+});

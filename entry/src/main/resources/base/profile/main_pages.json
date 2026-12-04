@@ -1,5 +1,8 @@
 {
   "src": [
-    "pages/ResultPage"
+    "pages/HomePage",
+    "pages/ResultPage",
+    "pages/DetailPage",
+    "pages/HistoryPage"
   ]
 }

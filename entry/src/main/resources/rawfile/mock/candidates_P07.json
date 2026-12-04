@@ -1,0 +1,40 @@
+{
+  "piece_id": "P07",
+  "generated_at": "2026-12-01T14:24:10+08:00",
+  "elapsed_ms": 22760,
+  "candidates": [
+    {
+      "rank": 1,
+      "piece_id": "P03",
+      "score": 0.871,
+      "shape": 0.90,
+      "pattern": 0.78,
+      "text": null,
+      "rmse_mm": 0.31,
+      "contact_ratio": 0.84,
+      "section_img": "40_match/P07-P03/section.png"
+    },
+    {
+      "rank": 2,
+      "piece_id": "P11",
+      "score": 0.582,
+      "shape": 0.71,
+      "pattern": 0.42,
+      "text": null,
+      "rmse_mm": 0.40,
+      "contact_ratio": 0.63,
+      "section_img": "40_match/P07-P11/section.png"
+    },
+    {
+      "rank": 3,
+      "piece_id": "P02",
+      "score": 0.394,
+      "shape": 0.58,
+      "pattern": 0.20,
+      "text": null,
+      "rmse_mm": 0.46,
+      "contact_ratio": 0.38,
+      "section_img": "40_match/P07-P02/section.png"
+    }
+  ]
+}
