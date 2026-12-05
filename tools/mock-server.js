@@ -244,19 +244,61 @@ const server = http.createServer(function (req, res) {
 
   // 其余板端接口先给桩，方便 App 后续联调
   if (req.method === 'POST' && p === '/quality') {
+    req.resume();
     sendJson(res, 200, { pass: true, reason: '', suggestion: '', n_frames: 38 });
     return;
   }
   if (req.method === 'POST' && p === '/piece/upload') {
-    sendJson(res, 200, { piece_id: 'P03', ok: true });
+    let body = '';
+    req.on('data', function (chunk) { body += chunk; });
+    req.on('end', function () {
+      const m = /"piece_id"\s*:\s*"([^"]+)"/.exec(body);
+      sendJson(res, 200, { piece_id: m ? m[1] : 'P03', ok: true });
+    });
     return;
   }
   if (req.method === 'POST' && p === '/fracture') {
-    sendJson(res, 200, { fracture_area_mm2: 1280.5, iou_est: 0.78, boundary_points: 256, path: '' });
+    let body = '';
+    req.on('data', function (chunk) { body += chunk; });
+    req.on('end', function () {
+      let pieceId = 'P03';
+      try {
+        const input = JSON.parse(body || '{}');
+        if (input.piece_id) {
+          pieceId = String(input.piece_id);
+        }
+      } catch (e) {
+      }
+      sendJson(res, 200, {
+        piece_id: pieceId,
+        fracture_area_mm2: 1280.5,
+        iou_est: 0.78,
+        boundary_points: 256,
+        path: '30_fracture/' + pieceId + '_fracture.ply'
+      });
+    });
     return;
   }
   if (req.method === 'GET' && p === '/report') {
-    sendJson(res, 200, { piece_id: url.searchParams.get('piece_id') || 'P03', sections: [] });
+    const pieceId = url.searchParams.get('piece_id') || 'P03';
+    const data = loadCandidates(pieceId);
+    const top = data && data.candidates && data.candidates[0] ? data.candidates[0] : null;
+    sendJson(res, 200, {
+      piece_id: pieceId,
+      generated_at: new Date().toISOString(),
+      summary: top
+        ? `${pieceId} 最可能与 ${top.piece_id} 缀合，置信度 ${(top.score * 100).toFixed(1)}%`
+        : '暂无候选',
+      top: top,
+      candidate_count: data ? data.candidates.length : 0,
+      evidence: top ? {
+        shape: top.shape,
+        pattern: top.pattern,
+        text: top.text,
+        rmse_mm: top.rmse_mm,
+        contact_ratio: top.contact_ratio
+      } : null
+    });
     return;
   }
 

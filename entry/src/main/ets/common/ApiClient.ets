@@ -1,0 +1,176 @@
+/**
+ * 板端五接口客户端（指南表 8-3）
+ *   /quality      上传 视频 + 基准卡，返回质检结果
+ *   /piece/upload 上传 glb + meta.json
+ *   /fracture     触发断口分割
+ *   /report       取缀合建议书
+ * /match 仍由 MatchApi 负责（结果页复用）。
+ *
+ * 说明：multipart 由内存拼装后走 http.request，便于直接拿到 JSON 响应；
+ * 单文件上限 40 MB（10 秒 1080p 视频通常在 20–30 MB）。超限请先降码率或改用
+ * request.uploadFile（拿到不到响应体，需要板端配合回查任务结果）。
+ */
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs } from '@kit.CoreFileKit';
+
+const MAX_UPLOAD_BYTES: number = 40 * 1024 * 1024;
+
+export interface QualityResult {
+  pass: boolean;
+  reason: string;
+  suggestion: string;
+  n_frames: number;
+}
+
+export interface UploadResult {
+  piece_id: string;
+  ok: boolean;
+}
+
+export interface FractureResult {
+  fracture_area_mm2: number;
+  iou_est: number;
+  boundary_points: number;
+  path: string;
+}
+
+interface FilePart {
+  name: string;
+  filename: string;
+  contentType: string;
+  path: string;
+}
+
+export class ApiClient {
+  private static newBoundary(): string {
+    return '----ShizhuiBoundary' + Date.now().toString();
+  }
+
+  private static readFile(path: string): ArrayBuffer {
+    const stat = fs.statSync(path);
+    if (stat.size > MAX_UPLOAD_BYTES) {
+      throw new Error(`文件超过 40MB（${(stat.size / 1048576).toFixed(1)}MB）`);
+    }
+    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    const buffer = new ArrayBuffer(stat.size);
+    fs.readSync(file.fd, buffer);
+    fs.closeSync(file);
+    return buffer;
+  }
+
+  private static buildMultipart(boundary: string, parts: FilePart[]): ArrayBuffer {
+    const encoder: util.TextEncoder = util.TextEncoder.create('utf-8');
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p: FilePart = parts[i];
+      const head: string = `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${p.name}"; filename="${p.filename}"\r\n` +
+        `Content-Type: ${p.contentType}\r\n\r\n`;
+      chunks.push(encoder.encodeInto(head));
+      chunks.push(new Uint8Array(ApiClient.readFile(p.path)));
+      chunks.push(encoder.encodeInto('\r\n'));
+    }
+    chunks.push(encoder.encodeInto(`--${boundary}--\r\n`));
+
+    let total: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      total += chunks[i].length;
+    }
+    const out = new Uint8Array(total);
+    let offset: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      out.set(chunks[i], offset);
+      offset += chunks[i].length;
+    }
+    return out.buffer as ArrayBuffer;
+  }
+
+  private static async postJson(url: string, body: string, readTimeout: number): Promise<string> {
+    const req = http.createHttp();
+    try {
+      const resp: http.HttpResponse = await req.request(url, {
+        method: http.RequestMethod.POST,
+        header: { 'Content-Type': 'application/json' },
+        extraData: body,
+        connectTimeout: 5000,
+        readTimeout: readTimeout,
+        expectDataType: http.HttpDataType.STRING
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`HTTP ${resp.responseCode}`);
+      }
+      return resp.result as string;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  private static async postMultipart(url: string, parts: FilePart[], readTimeout: number): Promise<string> {
+    const boundary: string = ApiClient.newBoundary();
+    const body: ArrayBuffer = ApiClient.buildMultipart(boundary, parts);
+    const req = http.createHttp();
+    try {
+      const resp: http.HttpResponse = await req.request(url, {
+        method: http.RequestMethod.POST,
+        header: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        extraData: body,
+        connectTimeout: 5000,
+        readTimeout: readTimeout,
+        expectDataType: http.HttpDataType.STRING
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`HTTP ${resp.responseCode}`);
+      }
+      return resp.result as string;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /** ① 质检：失败不进入后续流程 */
+  static async quality(baseUrl: string, videoPath: string, cardPath: string): Promise<QualityResult> {
+    const parts: FilePart[] = [
+      { name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath },
+      { name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath }
+    ];
+    const text: string = await ApiClient.postMultipart(`${baseUrl}/quality`, parts, 60000);
+    return JSON.parse(text) as QualityResult;
+  }
+
+  /** ② 上传单品重建结果：P0X.glb + meta.json */
+  static async uploadPiece(baseUrl: string, glbPath: string, metaPath: string, pieceId: string): Promise<UploadResult> {
+    const parts: FilePart[] = [
+      { name: 'model', filename: `${pieceId}.glb`, contentType: 'model/gltf-binary', path: glbPath },
+      { name: 'meta.json', filename: 'meta.json', contentType: 'application/json', path: metaPath }
+    ];
+    const text: string = await ApiClient.postMultipart(`${baseUrl}/piece/upload`, parts, 120000);
+    return JSON.parse(text) as UploadResult;
+  }
+
+  /** ③ 断口分割 */
+  static async fracture(baseUrl: string, pieceId: string): Promise<FractureResult> {
+    const body: string = JSON.stringify({ piece_id: pieceId, auto: true });
+    const text: string = await ApiClient.postJson(`${baseUrl}/fracture`, body, 120000);
+    return JSON.parse(text) as FractureResult;
+  }
+
+  /** ⑤ 缀合建议书（原样返回文本，页面直接展示） */
+  static async reportText(baseUrl: string, pieceId: string): Promise<string> {
+    const req = http.createHttp();
+    try {
+      const resp: http.HttpResponse = await req.request(`${baseUrl}/report?piece_id=${pieceId}`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 5000,
+        readTimeout: 60000,
+        expectDataType: http.HttpDataType.STRING
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`HTTP ${resp.responseCode}`);
+      }
+      return resp.result as string;
+    } finally {
+      req.destroy();
+    }
+  }
+}

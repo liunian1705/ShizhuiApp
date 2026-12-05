@@ -302,10 +302,19 @@ struct HomePage {
       }
       .alignItems(HorizontalAlign.Start)
       Blank()
+      Button('任务流')
+        .fontSize(12)
+        .height(30)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor('#EEF3FF')
+        .fontColor('#2C62C4')
+        .onClick(() => {
+          router.pushUrl({ url: 'pages/JobPage' });
+        })
       Button('历史记录')
         .fontSize(12)
         .height(30)
-        .padding({ left: 12, right: 12 })
+        .padding({ left: 10, right: 10 })
         .backgroundColor('#FFFFFF')
         .fontColor('#4C8DFF')
         .onClick(() => {

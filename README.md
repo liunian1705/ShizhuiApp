@@ -16,6 +16,7 @@
 - **候选页**：`Component3D` 查看碎片；Top-3 候选含综合分、形/纹/文三根分数条、RMSE、接触面积；低置信度提示
 - **详情页**：配准剖面图（`section_img`）、三项证据、接受 / 否决（四选一理由）
 - **人在回路**：接受与否决写入本地记录，可一键导出 CSV（`piece_id,candidate_id,action,reason,score,time`）
+- **板端任务流**：`/quality → /piece/upload → /fracture → /match → /report` 五步串行，带步骤进度、耗时、超时与失败重试；没有采集页时可直接选手机里的视频/基准卡照片跑通全链路
 - **历史页**：今日/接受率/否决统计、**否决理由分布**、按碎片汇总、完整记录列表、CSV 导出、清空
 - **双数据源**：板端 `POST /match` 优先，失败自动回落 `rawfile/mock` 演示数据
 - **平板适配**：宽度 ≥ 720vp 时自动切换为「左 3D / 右 候选」双栏
@@ -132,6 +133,20 @@ node tools/mock-server.js          # 默认 8080
 | `section_img` | 剖面图相对路径：App 会请求 `{baseUrl}/assets/{section_img}`，失败时回落本地示意图 |
 
 超时：连接 5 s、读取 60 s（板端预算约 25 s，RK3588 降频会更慢）。
+
+### 任务流（五个接口）
+
+| 接口 | 方法 | 入参 | 出参 |
+| --- | --- | --- | --- |
+| `/quality` | POST | multipart：`raw.mp4` + `card.jpg` | `{pass, reason, suggestion, n_frames}` |
+| `/piece/upload` | POST | multipart：`P0X.glb` + `meta.json` | `{piece_id, ok}` |
+| `/fracture` | POST | `{piece_id, auto}` | `{fracture_area_mm2, iou_est, boundary_points, path}` |
+| `/match` | POST | `{piece_id, topk}` | 候选列表 |
+| `/report` | GET | `?piece_id=P03` | 缀合建议书（JSON，页面原样展示） |
+
+App 端任务流在「引导页 → 任务流」：五步串行，显示每步耗时，失败可重试。上传走内存 multipart，
+**单文件上限 40 MB**（10 秒 1080p 视频通常 20–30 MB）；超限需要先降码率，或让板端支持 `request.uploadFile`
+的分片上传。`/version` 是可选接口，用于引导页显示板端版本。
 
 CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 BOM，Excel 直接打开不乱码。
 
