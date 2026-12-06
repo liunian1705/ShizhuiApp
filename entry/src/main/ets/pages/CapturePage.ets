@@ -1,9 +1,9 @@
 /**
  * 采集页 MVP（B2）
- * 快速模式：不要求基准卡，绕拍 10 秒，交给板端做无尺度（相似变换）匹配
+ * 快速模式：不要求基准卡，绕拍一段（建议 10–20 秒，手动停止），交给板端做无尺度（相似变换）匹配
  * 精细模式：基准卡 / 参照物 / 输入尺寸，输出可换算 mm 的数据
  *
- * 已实现：Camera Kit 预览、10 秒录制、构图引导框、录制后抽帧质检（锐度/过曝光）
+ * 已实现：Camera Kit 预览、手动开始/停止录制、构图引导框、录制后抽帧质检（锐度/过曝光）
  * 未实现：四角 ArUco 实时检测（需要 NAPI + OpenCV，先保留静态引导框与说明）
  */
 import { router, promptAction } from '@kit.ArkUI';
@@ -50,7 +50,7 @@ struct CapturePage {
   private recorder: media.AVRecorder | undefined = undefined;
   private recordFile: fs.File | undefined = undefined;
   private timer: number = -1;
-  private recordEnd: number = 0;
+  private recordStart: number = 0;
   private videoProfile: camera.VideoProfile | undefined = undefined;
 
   @State pieceId: string = 'P03';
@@ -62,7 +62,7 @@ struct CapturePage {
   @State cameraReady: boolean = false;
   @State cameraMsg: string = '正在打开相机…';
   @State recording: boolean = false;
-  @State remaining: number = 10;
+  @State elapsed: number = 0;
   @State hasVideo: boolean = false;
   @State qcState: string = 'idle';         // idle | analyzing | pass | fail
   @State qcMedian: number = 0;
@@ -181,11 +181,7 @@ struct CapturePage {
   }
 
   private timerTick(): void {
-    const left: number = Math.max(0, Math.ceil((this.recordEnd - Date.now()) / 1000));
-    this.remaining = left;
-    if (left <= 0) {
-      this.stopRecording();
-    }
+    this.elapsed = (Date.now() - this.recordStart) / 1000;
   }
 
   private async startRecording(): Promise<void> {
@@ -240,12 +236,12 @@ struct CapturePage {
       this.recording = true;
       this.hasVideo = false;
       this.qcState = 'idle';
-      this.remaining = 10;
-      this.recordEnd = Date.now() + 10000;
+      this.elapsed = 0;
+      this.recordStart = Date.now();
       this.stopTimer();
       this.timer = setInterval(() => {
         this.timerTick();
-      }, 300);
+      }, 200);
     } catch (e) {
       this.cameraMsg = '录制启动失败：' + (e as Error).message;
     }
@@ -257,6 +253,8 @@ struct CapturePage {
     }
     this.recording = false;
     this.stopTimer();
+    const durationSec: number = (Date.now() - this.recordStart) / 1000;
+    this.elapsed = durationSec;
     const session = this.session;
     const output = this.videoOutput;
     const recorder = this.recorder;
@@ -300,7 +298,7 @@ struct CapturePage {
       }
     }
     this.hasVideo = true;
-    await this.runQc();
+    await this.runQc(durationSec);
   }
 
   private metrics(buffer: ArrayBuffer, w: number, h: number): SharpMetrics {
@@ -336,7 +334,20 @@ struct CapturePage {
     return { sharp: sumsq / n - mean * mean, over: over / (w * h), under: under / (w * h) };
   }
 
-  private async analyze(path: string): Promise<QcStat> {
+  private async analyze(path: string, durationSec: number): Promise<QcStat> {
+    if (durationSec < 1.2) {
+      throw new Error('录制太短，至少绕拍 2 秒');
+    }
+    const count: number = 10;
+    const startS: number = 0.4;
+    const endS: number = Math.max(startS, durationSec - 0.6);
+    const sampleSeconds: number[] = [];
+    const sampleUs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const t: number = count === 1 ? startS : startS + (endS - startS) * i / (count - 1);
+      sampleSeconds.push(t);
+      sampleUs.push(Math.floor(t * 1000000));
+    }
     const generator: media.AVImageGenerator = await media.createAVImageGenerator();
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
     const stat = fs.statSync(file.fd);
@@ -344,10 +355,10 @@ struct CapturePage {
     const sharps: number[] = [];
     let maxOver: number = 0;
     let maxUnder: number = 0;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < sampleUs.length; i++) {
       try {
         const pm: image.PixelMap = await generator.fetchFrameByTime(
-          500000 + i * 1000000,
+          sampleUs[i],
           media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC,
           { width: 320, height: 180 });
         const info: image.ImageInfo = await pm.getImageInfo();
@@ -382,7 +393,7 @@ struct CapturePage {
         worst = i;
       }
     }
-    const worstSecond: number = 0.5 + worst;
+    const worstSecond: number = sampleSeconds[worst];
     let message: string = '';
     if (median < 40) {
       message = `第 ${worstSecond.toFixed(1)}s 附近画面偏糊，建议重拍`;
@@ -424,10 +435,10 @@ struct CapturePage {
     }
   }
 
-  private async runQc(): Promise<void> {
+  private async runQc(durationSec: number): Promise<void> {
     this.qcState = 'analyzing';
     try {
-      const result: QcStat = await this.analyze(this.videoPath);
+      const result: QcStat = await this.analyze(this.videoPath, durationSec);
       this.qcMedian = result.median;
       this.qcWorst = result.worstSecond;
       this.qcOver = result.over;
@@ -684,7 +695,7 @@ struct CapturePage {
               Text('●')
                 .fontSize(12)
                 .fontColor('#FF4D4F')
-              Text(`${this.remaining}s`)
+              Text(`${this.elapsed.toFixed(1)}s`)
                 .fontSize(16)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFF')
@@ -775,7 +786,7 @@ struct CapturePage {
         }
         .width('100%')
       } else {
-        Text('录完 10 秒后自动抽 10 帧，检查锐度与过曝；不合格会提示第几秒糊了')
+        Text('停止录制后自动抽 10 帧，检查锐度与过曝；不合格会提示第几秒糊了')
           .fontSize(10)
           .fontColor('#B9BEC7')
       }
@@ -801,7 +812,7 @@ struct CapturePage {
             this.stopRecording();
           })
       } else if (!this.hasVideo) {
-        Button(this.cameraReady ? '开始录制（10 秒）' : '相机未就绪')
+        Button(this.cameraReady ? '开始录制（手动停止）' : '相机未就绪')
           .width('100%')
           .height(44)
           .fontSize(15)
