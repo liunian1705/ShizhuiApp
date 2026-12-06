@@ -20,6 +20,7 @@ interface QcStat {
   over: number;
   under: number;
   message: string;
+  frames: number;
 }
 
 interface SharpMetrics {
@@ -69,6 +70,7 @@ struct CapturePage {
   @State qcWorst: number = 0;
   @State qcOver: number = 0;
   @State qcUnder: number = 0;
+  @State qcFrames: number = 0;
   @State qcMsg: string = '';
 
   private videoPath: string = '';
@@ -334,66 +336,107 @@ struct CapturePage {
     return { sharp: sumsq / n - mean * mean, over: over / (w * h), under: under / (w * h) };
   }
 
+  private async sampleFrame(generator: media.AVImageGenerator, timeUs: number): Promise<SharpMetrics | undefined> {
+    try {
+      const pm: image.PixelMap = await generator.fetchFrameByTime(
+        timeUs,
+        media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC,
+        { width: 320, height: 180 });
+      const info: image.ImageInfo = await pm.getImageInfo();
+      const w: number = info.size.width;
+      const h: number = info.size.height;
+      const buffer = new ArrayBuffer(w * h * 4);
+      await pm.readPixelsToBuffer(buffer);
+      const m: SharpMetrics = this.metrics(buffer, w, h);
+      pm.release();
+      return m;
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  private medianOf(values: number[]): number {
+    const sorted: number[] = values.slice();
+    sorted.sort((a: number, b: number) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  }
+
   private async analyze(path: string, durationSec: number): Promise<QcStat> {
     if (durationSec < 1.2) {
       throw new Error('录制太短，至少绕拍 2 秒');
-    }
-    const count: number = 10;
-    const startS: number = 0.4;
-    const endS: number = Math.max(startS, durationSec - 0.6);
-    const sampleSeconds: number[] = [];
-    const sampleUs: number[] = [];
-    for (let i = 0; i < count; i++) {
-      const t: number = count === 1 ? startS : startS + (endS - startS) * i / (count - 1);
-      sampleSeconds.push(t);
-      sampleUs.push(Math.floor(t * 1000000));
     }
     const generator: media.AVImageGenerator = await media.createAVImageGenerator();
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
     const stat = fs.statSync(file.fd);
     generator.fdSrc = { fd: file.fd, offset: 0, length: stat.size };
-    const sharps: number[] = [];
-    let maxOver: number = 0;
-    let maxUnder: number = 0;
-    for (let i = 0; i < sampleUs.length; i++) {
-      try {
-        const pm: image.PixelMap = await generator.fetchFrameByTime(
-          sampleUs[i],
-          media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC,
-          { width: 320, height: 180 });
-        const info: image.ImageInfo = await pm.getImageInfo();
-        const w: number = info.size.width;
-        const h: number = info.size.height;
-        const buffer = new ArrayBuffer(w * h * 4);
-        await pm.readPixelsToBuffer(buffer);
-        const m: SharpMetrics = this.metrics(buffer, w, h);
-        sharps.push(m.sharp);
-        if (m.over > maxOver) {
-          maxOver = m.over;
+
+    const stats: SharpMetrics[] = [];
+    const times: number[] = [];
+
+    // 第一轮：整段均分 10 帧
+    const coarseStart: number = 0.4;
+    const coarseEnd: number = Math.max(coarseStart, durationSec - 0.6);
+    for (let i = 0; i < 10; i++) {
+      const t: number = coarseStart + (coarseEnd - coarseStart) * i / 9;
+      const m: SharpMetrics | undefined = await this.sampleFrame(generator, Math.floor(t * 1000000));
+      if (m !== undefined) {
+        stats.push(m);
+        times.push(t);
+      }
+    }
+    if (stats.length === 0) {
+      generator.release();
+      fs.closeSync(file);
+      throw new Error('抽帧失败');
+    }
+
+    // 第二轮：只有可疑（最糊帧低于阈值，或中位数偏低）才在最糊点 ±1s 内补 5 帧
+    let worstIndex: number = 0;
+    for (let i = 1; i < stats.length; i++) {
+      if (stats[i].sharp < stats[worstIndex].sharp) {
+        worstIndex = i;
+      }
+    }
+    const coarseMedian: number = this.medianOf(stats.map((s: SharpMetrics) => s.sharp));
+    const needRefine: boolean = stats[worstIndex].sharp < 40 || coarseMedian < 60;
+    if (needRefine) {
+      const center: number = times[worstIndex];
+      const span: number = Math.min(1.0, durationSec * 0.15);
+      for (let k = 0; k < 5; k++) {
+        const t: number = center - span + (2 * span) * k / 4;
+        if (t < 0.2 || t > durationSec - 0.2) {
+          continue;
         }
-        if (m.under > maxUnder) {
-          maxUnder = m.under;
+        const m: SharpMetrics | undefined = await this.sampleFrame(generator, Math.floor(t * 1000000));
+        if (m !== undefined) {
+          stats.push(m);
+          times.push(t);
         }
-        pm.release();
-      } catch (e) {
       }
     }
     generator.release();
     fs.closeSync(file);
 
-    if (sharps.length === 0) {
-      throw new Error('抽帧失败');
+    const sharps: number[] = [];
+    let maxOver: number = 0;
+    let maxUnder: number = 0;
+    for (let i = 0; i < stats.length; i++) {
+      sharps.push(stats[i].sharp);
+      if (stats[i].over > maxOver) {
+        maxOver = stats[i].over;
+      }
+      if (stats[i].under > maxUnder) {
+        maxUnder = stats[i].under;
+      }
     }
-    const sorted: number[] = sharps.slice();
-    sorted.sort((a: number, b: number) => a - b);
-    const median: number = sorted[Math.floor(sorted.length / 2)];
+    const median: number = this.medianOf(sharps);
     let worst: number = 0;
     for (let i = 1; i < sharps.length; i++) {
       if (sharps[i] < sharps[worst]) {
         worst = i;
       }
     }
-    const worstSecond: number = sampleSeconds[worst];
+    const worstSecond: number = times[worst];
     let message: string = '';
     if (median < 40) {
       message = `第 ${worstSecond.toFixed(1)}s 附近画面偏糊，建议重拍`;
@@ -403,7 +446,15 @@ struct CapturePage {
       message = '画面偏暗，补一点光';
     }
     const pass: boolean = median >= 40 && maxOver < 0.02 && maxUnder < 0.05;
-    return { pass: pass, median: median, worstSecond: worstSecond, over: maxOver, under: maxUnder, message: message };
+    return {
+      pass: pass,
+      median: median,
+      worstSecond: worstSecond,
+      over: maxOver,
+      under: maxUnder,
+      message: message,
+      frames: sharps.length
+    };
   }
 
   private async saveCardFrame(): Promise<void> {
@@ -443,6 +494,7 @@ struct CapturePage {
       this.qcWorst = result.worstSecond;
       this.qcOver = result.over;
       this.qcUnder = result.under;
+      this.qcFrames = result.frames;
       this.qcState = result.pass ? 'pass' : 'fail';
       this.qcMsg = result.pass ? `通过 · 中位锐度 ${result.median.toFixed(0)}` : result.message;
       await this.saveCardFrame();
@@ -771,6 +823,9 @@ struct CapturePage {
           .fontSize(12)
           .fontColor(this.qcState === 'pass' ? '#2E9E6B' : '#C0392B')
         Row({ space: 14 }) {
+          Text(`共 ${this.qcFrames} 帧`)
+            .fontSize(10)
+            .fontColor('#8A8F99')
           Text(`中位锐度 ${this.qcMedian.toFixed(0)}`)
             .fontSize(10)
             .fontColor('#8A8F99')
@@ -786,7 +841,7 @@ struct CapturePage {
         }
         .width('100%')
       } else {
-        Text('停止录制后自动抽 10 帧，检查锐度与过曝；不合格会提示第几秒糊了')
+        Text('先均匀抽 10 帧；可疑时在最糊区间补 5 帧，中位数不合格才拦截')
           .fontSize(10)
           .fontColor('#B9BEC7')
       }
