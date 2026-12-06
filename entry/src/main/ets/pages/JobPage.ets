@@ -8,6 +8,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { ApiClient } from '../common/ApiClient';
+import { PdfCache } from '../common/PdfCache';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
 import { MatchResult, CandidateItem, formatScore } from '../model/Candidate';
 
@@ -67,8 +68,8 @@ struct JobPage {
   @State running: boolean = false;  @State progress: number = 0;
   @State videoName: string = '';
   @State cardName: string = '';
-  @State reportText: string = '';
-  @State reportOpen: boolean = false;
+  @State reportPath: string = '';
+  @State reportBytes: number = 0;
   @State hasMatch: boolean = false;
   @State matchResult: MatchResult = { piece_id: '', generated_at: '', elapsed_ms: 0, candidates: [] };
   @State mode: string = 'quick';
@@ -275,10 +276,11 @@ struct JobPage {
       const top: CandidateItem = m.candidates[0];
       return `Top1 ${top.piece_id} · ${formatScore(top.score)} · ${m.elapsed_ms} ms`;
     }
-    const text: string = await ApiClient.reportText(this.boardUrl, this.pieceId);
-    this.reportText = text;
-    this.reportOpen = true;
-    return `建议书 ${text.length} 字符`;
+    const buf: ArrayBuffer = await ApiClient.reportPdf(this.boardUrl, this.pieceId);
+    const saved: string = PdfCache.save(ctx, this.pieceId, buf);
+    this.reportPath = saved;
+    this.reportBytes = buf.byteLength;
+    return `PDF ${(buf.byteLength / 1024).toFixed(0)} KB · 已缓存`;
   }
 
   private async runFrom(start: number): Promise<void> {
@@ -315,8 +317,8 @@ struct JobPage {
   private start(): void {
     this.steps = this.initSteps();
     this.progress = 0;
-    this.reportText = '';
-    this.reportOpen = false;
+    this.reportPath = '';
+    this.reportBytes = 0;
     this.runFrom(0);
   }
 
@@ -378,7 +380,7 @@ struct JobPage {
           this.setupCard()
           this.filesCard()
           this.progressCard()
-          if (this.reportOpen && this.reportText.length > 0) {
+          if (this.reportPath.length > 0) {
             this.reportCard()
           }
           this.actionBar()
@@ -582,25 +584,32 @@ struct JobPage {
   reportCard() {
     Column({ space: 8 }) {
       Row() {
-        Text('缀合建议书预览')
+        Text('缀合建议书 PDF')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor('#1B1F26')
         Blank()
-        Text(this.reportOpen ? '收起' : '展开')
+        Text(`${(this.reportBytes / 1024).toFixed(0)} KB`)
           .fontSize(11)
-          .fontColor('#4C8DFF')
-          .onClick(() => {
-            this.reportOpen = !this.reportOpen;
-          })
+          .fontColor('#8A8F99')
       }
       .width('100%')
-      Text(this.reportText)
+      Text('A4 八页：封面、结论摘要、候选清单、形/纹证据、采集质量、人工核验、方法与限制')
         .fontSize(10)
-        .fontColor('#5B6270')
+        .fontColor('#8A8F99')
         .width('100%')
-        .maxLines(12)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Button('打开 PDF 预览')
+        .width('100%')
+        .height(34)
+        .fontSize(13)
+        .backgroundColor('#EEF3FF')
+        .fontColor('#2C62C4')
+        .onClick(() => {
+          router.pushUrl({
+            url: 'pages/ReportPage',
+            params: { pieceId: this.pieceId, baseUrl: this.boardUrl, path: this.reportPath }
+          });
+        })
     }
     .width('100%')
     .padding(14)

@@ -6,8 +6,8 @@
 逐条给出「形 / 纹 / 文」三项证据分、RMSE 与接触面积，并支持人工给出否决理由（人在回路）。
 板端没启动时自动回落到内置演示数据，离线也能完整演示。
 
-> 这是按《文物碎片缀合 · 项目实施指南》做的版本：**引导 / 候选 / 详情 / 历史** 四个页面已经可用，
-> 采集页、五个板端接口、分布式流转仍在路线图中。演示数据均为示意，不是真实匹配结果。
+> 这是按《文物碎片缀合 · 项目实施指南》做的版本：**引导 / 采集 / 候选 / 详情 / 历史 / 任务流 / 建议书** 页面已可用，
+> 分布式流转仍在路线图中。演示数据均为示意，不是真实匹配结果。
 
 ## 功能
 
@@ -17,7 +17,8 @@
 - **详情页**：配准剖面图（`section_img`）、三项证据、接受 / 否决（四选一理由）
 - **人在回路**：接受与否决写入本地记录，可一键导出 CSV（`piece_id,candidate_id,action,reason,score,time`）
 - **采集页（MVP）**：Camera Kit 预览、**手动开始/停止录制**（建议 10–20 秒）、构图引导框、录后抽 10 帧质检（锐度/过曝/欠曝，提示第几秒糊）；**快速模式**不要求基准卡（板端做无尺度相似匹配），**精细模式**支持基准卡 / 参照物 / 输入尺寸三种尺度来源
-- **板端任务流**：`/quality → /piece/upload → /fracture → /match → /report` 五步串行，带步骤进度、耗时、超时与失败重试；没有采集页时可直接选手机里的视频/基准卡照片跑通全链路
+- **板端任务流**：`/quality → /piece/upload → /fracture → /match → /report/pdf` 五步串行，带步骤进度、耗时、超时与失败重试；没有采集页时可直接选手机里的视频/基准卡照片跑通全链路
+- **缀合建议书（PDF）**：板端按 A4 八页生成（封面、结论摘要、候选清单、形/纹证据、采集质量、人工核验、方法与限制），手机 `GET /report/pdf` 拉取、本地缓存后用 PDF Kit 的 `PdfView` 预览，可交给系统分享；报告编号形如 `R-20261206-P07-001`
 - **历史页**：今日/接受率/否决统计、**否决理由分布**、按碎片汇总、完整记录列表、CSV 导出、清空
 - **双数据源**：板端 `POST /match` 优先，失败自动回落 `rawfile/mock` 演示数据
 - **平板适配**：宽度 ≥ 720vp 时自动切换为「左 3D / 右 候选」双栏
@@ -64,6 +65,15 @@ node tools/mock-server.js          # 默认 8080
 手机与电脑需在同一局域网；Windows 首次运行会弹防火墙提示，选「允许访问」。改完 `rawfile/mock` 下的 JSON，
 刷新网页就生效，不用重新编译 App。
 
+`/report/pdf` 由 `tools/report/report_pdf.py`（Python + Pillow）现场生成；仓库里已带 `tools/mock-reports/P01.pdf`
+与 `P07.pdf` 两份样例，请求这两片时直接返回。生成其它碎片需要电脑有 Python 3 + Pillow：
+
+```powershell
+pip install pillow
+$env:PYTHON="python"          # 可选：指定 Python 路径
+node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
+```
+
 ## 目录结构
 
 ```
@@ -73,10 +83,15 @@ node tools/mock-server.js          # 默认 8080
 │   └── src/main/
 │       ├── ets/
 │       │   ├── pages/HomePage.ets          引导页
+│       │   ├── pages/CapturePage.ets       采集页（录制 + 抽帧质检）
+│       │   ├── pages/JobPage.ets           板端任务流（五步）
 │       │   ├── pages/ResultPage.ets        候选页（3D + Top-3）
 │       │   ├── pages/DetailPage.ets        详情页（剖面图 + 接受/否决）
 │       │   ├── pages/HistoryPage.ets       历史页（记录 + CSV 导出）
+│       │   ├── pages/ReportPage.ets        建议书 PDF 预览
+│       │   ├── common/ApiClient.ets        五接口客户端（multipart / PDF）
 │       │   ├── common/MatchApi.ets         板端 HTTP 接口层
+│       │   ├── common/PdfCache.ets         建议书 PDF 本地缓存
 │       │   ├── common/RecordStore.ets      本地处理记录
 │       │   ├── common/CsvExport.ets        CSV 导出
 │       │   ├── common/ImageLoader.ets      rawfile / HTTP 图片加载
@@ -87,6 +102,8 @@ node tools/mock-server.js          # 默认 8080
 │           ├── rawfile/mock/sections/*.png        配准剖面示意图
 │           └── rawfile/models/piece.glb           演示用碎陶片模型
 ├── tools/mock-server.js         电脑端演示数据服务
+├── tools/report/report_pdf.py   建议书 PDF 生成器（Pillow 画 A4 八页）
+├── tools/mock-reports/          样例 PDF、meta 与调试用 PNG
 ├── docs/                        环境搭建、Git 使用说明
 ├── scripts/check-env.ps1        本地环境自检
 └── build-profile.json5 / hvigorfile.ts / hvigor/
@@ -144,6 +161,7 @@ node tools/mock-server.js          # 默认 8080
 | `/fracture` | POST | `{piece_id, auto}` | `{fracture_area_mm2, iou_est, boundary_points, path}` |
 | `/match` | POST | `{piece_id, topk}` | 候选列表 |
 | `/report` | GET | `?piece_id=P03` | 缀合建议书（JSON，页面原样展示） |
+| `/report/pdf` | GET | `?piece_id=P03[&fresh=1]` | A4 八页 PDF（`application/pdf`）；`fresh=1` 强制重新生成 |
 
 App 端任务流在「引导页 → 任务流」：五步串行，显示每步耗时，失败可重试。上传走内存 multipart，
 **单文件上限 40 MB**（10 秒 1080p 视频通常 20–30 MB）；超限需要先降码率，或让板端支持 `request.uploadFile`
@@ -171,7 +189,7 @@ CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 
 ## 已知限制 / 路线图
 
 - 采集页的四角 ArUco **实时检测**尚未接入（当前是静态构图引导框，基准卡的标记可见性由板端 `/quality` 校验）；需要 NAPI + OpenCV
-- 报告页目前只做 JSON 预览，长图 / PDF 导出未做
+- 建议书的「纹理带展开图」仍是占位（板端尚未输出该图）；报告页只做预览与系统分享，未做本地另存为 PDF
 - 分布式流转（手机 → 平板）未实现
 - 3D 模型与剖面图均为演示示意，真实数据由板端提供
 

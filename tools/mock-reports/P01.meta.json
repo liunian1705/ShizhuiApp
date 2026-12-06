@@ -1,0 +1,36 @@
+{
+  "capture": {
+    "duration_s": 6.2,
+    "frames": 10,
+    "sharpness_median": 55,
+    "overexposure": 0.6,
+    "underexposure": 1.1,
+    "mode": "精细（ArUco）",
+    "scale_source": "aruco",
+    "card": "A4 · 40 mm ArUco",
+    "device": "nova 12 Pro",
+    "time": "2026-12-06 09:58"
+  },
+  "params": {
+    "icp": "point-to-plane ICP，对应距离 3.0 mm，迭代 80",
+    "texture_band": "断口外扩 8 mm，0.5 mm 采样",
+    "weights": "形 0.65 / 纹 0.30 / 文 0.05（缺项转给形）",
+    "model": "demo-0.3 · 平面断口合成库"
+  },
+  "evidence": {
+    "P05": {
+      "fit_rate": 0.74,
+      "normal_median_deg": 158,
+      "penetration_rate": 0.04,
+      "delta_e": 2.6,
+      "grad_angle_deg": 18
+    }
+  },
+  "risks": [
+    "P05 贴合率 74%，低于 80% 阈值，形证据不足以单独支撑缀合。",
+    "综合置信度 76.2% 属“中”，必须人工复核后再决定。"
+  ],
+  "human": {
+    "action": "待复核"
+  }
+}

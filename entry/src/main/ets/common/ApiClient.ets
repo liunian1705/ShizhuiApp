@@ -155,6 +155,26 @@ export class ApiClient {
     return JSON.parse(text) as FractureResult;
   }
 
+  /** ⑤ 缀合建议书 PDF（板端生成，手机只负责预览/导出） */
+  static async reportPdf(baseUrl: string, pieceId: string, fresh: boolean = false): Promise<ArrayBuffer> {
+    const req = http.createHttp();
+    try {
+      const q: string = fresh ? '&fresh=1' : '';
+      const resp: http.HttpResponse = await req.request(`${baseUrl}/report/pdf?piece_id=${encodeURIComponent(pieceId)}${q}`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 5000,
+        readTimeout: 120000,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`HTTP ${resp.responseCode}`);
+      }
+      return resp.result as ArrayBuffer;
+    } finally {
+      req.destroy();
+    }
+  }
+
   /** ⑤ 缀合建议书（原样返回文本，页面直接展示） */
   static async reportText(baseUrl: string, pieceId: string): Promise<string> {
     const req = http.createHttp();

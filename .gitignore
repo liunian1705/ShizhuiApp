@@ -19,6 +19,12 @@
 *.app
 *.log
 
+# ---------- 报告生成器的中间产物 ----------
+tools/mock-reports/cache/
+tools/mock-reports/png/
+tools/mock-reports/png*/
+__pycache__/
+
 # ---------- 系统 ----------
 .DS_Store
 Thumbs.db

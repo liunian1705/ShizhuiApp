@@ -209,6 +209,16 @@ struct ResultPage {
         .fontSize(12)
         .fontColor('#8A8F99')
       Blank()
+      Text('建议书')
+        .fontSize(12)
+        .fontColor('#4C8DFF')
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .onClick(() => {
+          router.pushUrl({
+            url: 'pages/ReportPage',
+            params: { pieceId: this.pieceId, baseUrl: this.baseUrl }
+          });
+        })
       Text(this.source === 'BOARD' ? `板端 ${this.result.elapsed_ms}ms` : '演示模式')
         .fontSize(11)
         .fontColor(this.source === 'BOARD' ? '#2E9E6B' : '#C98A00')

@@ -1,0 +1,36 @@
+{
+  "capture": {
+    "duration_s": 8.4,
+    "frames": 15,
+    "sharpness_median": 68,
+    "overexposure": 0.3,
+    "underexposure": 0.8,
+    "mode": "精细（ArUco）",
+    "scale_source": "aruco",
+    "card": "A4 · 40 mm ArUco",
+    "device": "nova 12 Pro",
+    "time": "2026-12-06 10:42"
+  },
+  "params": {
+    "icp": "point-to-plane ICP，对应距离 3.0 mm，迭代 80",
+    "texture_band": "断口外扩 8 mm，0.5 mm 采样",
+    "weights": "形 0.65 / 纹 0.30 / 文 0.05（缺项转给形）",
+    "model": "demo-0.3 · 平面断口合成库"
+  },
+  "evidence": {
+    "P03": {
+      "fit_rate": 0.86,
+      "normal_median_deg": 168,
+      "penetration_rate": 0.02,
+      "delta_e": 1.8,
+      "grad_angle_deg": 12
+    }
+  },
+  "risks": [
+    "演示模型为程序切割的平面断口，几何指标偏乐观。",
+    "P03 纹饰样本少，纹饰分置信度有限，建议实物复核。"
+  ],
+  "human": {
+    "action": "待复核"
+  }
+}

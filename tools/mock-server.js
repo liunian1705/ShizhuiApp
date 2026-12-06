@@ -18,10 +18,14 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const MOCK_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'mock');
 const SECTION_DIR = path.join(MOCK_DIR, 'sections');
+const REPORT_DIR = path.join(__dirname, 'mock-reports');
+const REPORT_PY = path.join(__dirname, 'report', 'report_pdf.py');
+const PYTHON = process.env.PYTHON || 'python';
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 
 function readJson(file) {
@@ -93,7 +97,8 @@ function dashboardHtml() {
     return [
       '<section class="card">',
       '<header><h2>' + esc(p.id) + ' <span>' + esc(p.name) + '</span></h2>',
-      '<div class="meta">板端耗时 ' + p.elapsed_ms + ' ms · 生成于 ' + esc(p.generated_at) + '</div></header>',
+      '<div class="meta">板端耗时 ' + p.elapsed_ms + ' ms · 生成于 ' + esc(p.generated_at) +
+        ' · <a href="/report/pdf?piece=' + encodeURIComponent(p.id) + '" target="_blank">报告 PDF</a></div></header>',
       '<table><thead><tr><th>#</th><th>候选</th><th>综合分</th><th>形 / 纹 / 文</th><th>RMSE</th><th>接触</th><th>剖面</th></tr></thead>',
       '<tbody>' + (rows || '<tr><td colspan="7">暂无数据</td></tr>') + '</tbody></table>',
       '</section>'
@@ -169,8 +174,50 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
+function serveReportPdf(res, pieceId, fresh) {
+  const piece = String(pieceId || '').trim();
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(piece)) {
+    sendJson(res, 400, { error: 'bad piece id' });
+    return;
+  }
+  const cacheDir = path.join(REPORT_DIR, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const out = path.join(cacheDir, piece + '.pdf');
+  const sample = path.join(REPORT_DIR, piece + '.pdf');
+  const meta = path.join(REPORT_DIR, piece + '.meta.json');
+
+  let file = '';
+  if (!fresh && fs.existsSync(sample)) {
+    file = sample;                       // 预生成样例优先，现场演示更快
+  } else if (!fresh && fs.existsSync(out)) {
+    file = out;
+  }
+  if (!file) {
+    const args = [REPORT_PY, '--piece', piece, '--out', out, '--data-dir', MOCK_DIR];
+    if (fs.existsSync(meta)) {
+      args.push('--meta', meta);
+    }
+    console.log('  生成报告 PDF:', piece, '->', out);
+    // stdio 用 inherit：沙箱/受限环境里 pipe 会 EPERM，Python 的日志直接打到本服务控制台
+    const r = spawnSync(PYTHON, args, { cwd: ROOT, timeout: 120000, stdio: 'inherit' });
+    if (r.error || r.status !== 0) {
+      sendJson(res, 500, { error: 'report generation failed', detail: String((r.error && r.error.message) || ('exit ' + r.status)) });
+      return;
+    }
+    file = out;
+  }
+  const buf = fs.readFileSync(file);
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'Content-Length': buf.length,
+    'Content-Disposition': 'inline; filename="' + piece + '.pdf"',
+    'Cache-Control': 'no-cache',
+    'Access-Control-Allow-Origin': '*'
+  });
+  res.end(buf);
+}
+
 function serveSection(res, urlPath) {
-  // 契约里的路径形如 40_match/P03-P07/section.png，本地文件是 sections/P03-P07.png
   const parts = urlPath.split('/').filter(Boolean);
   const dir = parts.length >= 2 ? parts[parts.length - 2] : '';
   const name = /^P\d+-P\d+$/.test(dir) ? dir + '.png' : path.basename(urlPath);
@@ -279,9 +326,13 @@ const server = http.createServer(function (req, res) {
     });
     return;
   }
+  if (req.method === 'GET' && p === '/report/pdf') {
+    const piece = url.searchParams.get('piece_id') || url.searchParams.get('piece') || 'P03';
+    serveReportPdf(res, piece, url.searchParams.get('fresh') === '1');
+    return;
+  }
   if (req.method === 'GET' && p === '/report') {
-    const pieceId = url.searchParams.get('piece_id') || 'P03';
-    const data = loadCandidates(pieceId);
+    const pieceId = url.searchParams.get('piece_id') || 'P03';    const data = loadCandidates(pieceId);
     const top = data && data.candidates && data.candidates[0] ? data.candidates[0] : null;
     sendJson(res, 200, {
       piece_id: pieceId,

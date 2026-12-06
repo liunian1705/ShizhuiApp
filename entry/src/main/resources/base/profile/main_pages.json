@@ -5,6 +5,7 @@
     "pages/ResultPage",
     "pages/DetailPage",
     "pages/HistoryPage",
-    "pages/JobPage"
+    "pages/JobPage",
+    "pages/ReportPage"
   ]
 }
