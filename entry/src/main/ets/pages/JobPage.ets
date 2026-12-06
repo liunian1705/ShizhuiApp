@@ -33,11 +33,22 @@ interface MetaInfo {
   card_version: string;
   thickness_mm: number;
   max_chord_mm: number;
+  reference: string;
   shot_date: string;
   operator: string;
   n_frames: number;
   quality: MetaQuality;
   notes: string;
+}
+
+interface JobParams {
+  videoPath?: string;
+  cardPath?: string;
+  pieceId?: string;
+  mode?: string;
+  scaleSource?: string;
+  scaleValue?: number;
+  reference?: string;
 }
 
 interface JobRouteParams {
@@ -60,12 +71,42 @@ struct JobPage {
   @State reportOpen: boolean = false;
   @State hasMatch: boolean = false;
   @State matchResult: MatchResult = { piece_id: '', generated_at: '', elapsed_ms: 0, candidates: [] };
+  @State mode: string = 'quick';
+  @State scaleSource: string = 'none';
+  @State scaleValue: number = 0;
+  @State reference: string = '';
 
   private videoPath: string = '';
   private cardPath: string = '';
 
   aboutToAppear(): void {
     this.steps = this.initSteps();
+    const params: JobParams = router.getParams() as JobParams;
+    if (params !== undefined && params !== null) {
+      if (params.pieceId !== undefined && params.pieceId.length > 0) {
+        this.pieceId = params.pieceId;
+      }
+      if (params.videoPath !== undefined && params.videoPath.length > 0) {
+        this.videoPath = params.videoPath;
+        this.videoName = '来自采集页';
+      }
+      if (params.cardPath !== undefined && params.cardPath.length > 0) {
+        this.cardPath = params.cardPath;
+        this.cardName = '来自采集页';
+      }
+      if (params.mode !== undefined) {
+        this.mode = params.mode;
+      }
+      if (params.scaleSource !== undefined) {
+        this.scaleSource = params.scaleSource;
+      }
+      if (params.scaleValue !== undefined) {
+        this.scaleValue = params.scaleValue;
+      }
+      if (params.reference !== undefined) {
+        this.reference = params.reference;
+      }
+    }
     const ctx: common.Context | undefined = this.hostContext();
     if (ctx === undefined) {
       return;
@@ -186,11 +227,12 @@ struct JobPage {
     const metaObj: MetaInfo = {
       piece_id: this.pieceId,
       material: 'ceramic',
-      capture_mode: 'product',
-      scale_source: 'aruco',
+      capture_mode: this.mode === 'quick' ? 'quick' : 'product',
+      scale_source: this.mode === 'quick' ? 'none' : this.scaleSource,
       card_version: 'v1',
       thickness_mm: 6.2,
-      max_chord_mm: 78.4,
+      max_chord_mm: this.scaleValue > 0 ? this.scaleValue : 78.4,
+      reference: this.scaleSource === 'reference' ? this.reference : '',
       shot_date: '2026-12-05',
       operator: 'A',
       n_frames: 38,
@@ -416,6 +458,11 @@ struct JobPage {
       Text('说明：未选择文件时使用占位文件（联调模式）；真实板端会严格质检，请选真实视频与基准卡')
         .fontSize(10)
         .fontColor('#B9BEC7')
+      Text(this.mode === 'quick'
+        ? '当前：快速模式（scale_source=none，板端按无尺度匹配）'
+        : `当前：精细模式（scale_source=${this.scaleSource}${this.scaleValue > 0 ? '，' + this.scaleValue.toFixed(1) + ' mm' : ''}）`)
+        .fontSize(10)
+        .fontColor('#8A8F99')
     }
     .width('100%')
     .padding(14)

@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/HomePage",
+    "pages/CapturePage",
     "pages/ResultPage",
     "pages/DetailPage",
     "pages/HistoryPage",

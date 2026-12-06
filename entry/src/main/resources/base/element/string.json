@@ -11,6 +11,14 @@
     {
       "name": "EntryAbility_label",
       "value": "拾缀"
+    },
+    {
+      "name": "camera_reason",
+      "value": "拍摄碎片绕行视频，用于三维重建与断口匹配"
+    },
+    {
+      "name": "mic_reason",
+      "value": "录制视频时记录现场声音，便于采集过程留档"
     }
   ]
 }

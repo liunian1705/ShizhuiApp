@@ -271,6 +271,7 @@ struct HomePage {
       Scroll() {
         Column({ space: 12 }) {
           this.connectionCard()
+          this.actionCard()
           this.statsCard()
           this.piecesCard()
           this.recentCard()
@@ -302,15 +303,6 @@ struct HomePage {
       }
       .alignItems(HorizontalAlign.Start)
       Blank()
-      Button('任务流')
-        .fontSize(12)
-        .height(30)
-        .padding({ left: 10, right: 10 })
-        .backgroundColor('#EEF3FF')
-        .fontColor('#2C62C4')
-        .onClick(() => {
-          router.pushUrl({ url: 'pages/JobPage' });
-        })
       Button('历史记录')
         .fontSize(12)
         .height(30)
@@ -393,6 +385,31 @@ struct HomePage {
     .borderRadius(14)
     .backgroundColor('#FFFFFF')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  actionCard() {
+    Row({ space: 10 }) {
+      Button('开始采集')
+        .layoutWeight(1)
+        .height(42)
+        .fontSize(14)
+        .backgroundColor('#4C8DFF')
+        .fontColor('#FFFFFF')
+        .onClick(() => {
+          router.pushUrl({ url: 'pages/CapturePage' });
+        })
+      Button('板端任务流')
+        .layoutWeight(1)
+        .height(42)
+        .fontSize(14)
+        .backgroundColor('#FFFFFF')
+        .fontColor('#2C62C4')
+        .onClick(() => {
+          router.pushUrl({ url: 'pages/JobPage' });
+        })
+    }
+    .width('100%')
   }
 
   @Builder
