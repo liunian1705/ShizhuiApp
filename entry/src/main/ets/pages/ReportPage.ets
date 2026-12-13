@@ -24,7 +24,24 @@ interface ReportParams {
 @Entry
 @Component
 struct ReportPage {
-  private controller: pdfViewManager.PdfController = new pdfViewManager.PdfController();
+  // 懒创建：部分设备（模拟器、部分平板）没有 PDF Kit，在成员初始化里直接
+  // new PdfController() 会原生崩溃——页面还没起来就闪退，连请求都发不出去。
+  // 改成用到时再建，失败就降级提示。
+  private controller: pdfViewManager.PdfController | null = null;
+  @State pdfUnsupported: boolean = false;
+
+  private ensureController(): pdfViewManager.PdfController | null {
+    if (this.controller !== null) {
+      return this.controller;
+    }
+    try {
+      this.controller = new pdfViewManager.PdfController();
+    } catch (e) {
+      this.controller = null;
+      this.pdfUnsupported = true;
+    }
+    return this.controller;
+  }
 
   @State pieceId: string = 'P07';
   @State baseUrl: string = DEFAULT_BOARD_URL;
@@ -52,7 +69,7 @@ struct ReportPage {
 
   aboutToDisappear(): void {
     try {
-      this.controller.releaseDocument();
+      this.controller?.releaseDocument();
     } catch (e) {
     }
   }
@@ -108,18 +125,50 @@ struct ReportPage {
   }
 
   private async render(path: string): Promise<void> {
+    const c: pdfViewManager.PdfController | null = this.ensureController();
+    if (c === null) {
+      // 设备不支持 PDF Kit：不预览，但文件已缓存，仍可分享出去
+      this.error = '此设备不支持 PDF 预览。点右上角「浏览器」可直接查看板端生成的原始 PDF。';
+      this.loading = false;
+      this.pdfUnsupported = true;
+      return;
+    }
     try {
-      const r: pdfService.ParseResult = await this.controller.loadDocument(path);
+      const r: pdfService.ParseResult = await c.loadDocument(path);
       if (r !== pdfService.ParseResult.PARSE_SUCCESS) {
         this.error = `PDF 解析失败（code ${r}）`;
         this.loading = false;
         return;
       }
-      this.pageCount = this.controller.getPageCount();
+      this.pageCount = c.getPageCount();
       this.loading = false;
     } catch (e) {
       this.error = `PDF 预览失败：${(e as Error).message}`;
       this.loading = false;
+    }
+  }
+
+  /**
+   * 用系统浏览器打开板端的 PDF 地址。
+   *
+   * 为什么需要它：部分设备（模拟器、精简平板）既没有 PDF Kit，也没有能接收
+   * application/pdf 的应用，本地「分享」会找不到接收方、跳到无关应用。
+   * 板端本来就是 HTTP 服务，直接让浏览器去取同一份文件最稳。
+   */
+  private async openInBrowser(): Promise<void> {
+    const ctx: common.Context | undefined = this.ctx();
+    if (ctx === undefined) {
+      return;
+    }
+    const url: string = `${this.baseUrl}/report/pdf?piece_id=${encodeURIComponent(this.pieceId)}`;
+    try {
+      await (ctx as common.UIAbilityContext).startAbility({
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: url
+      });
+    } catch (e) {
+      promptAction.showToast({ message: `打开浏览器失败：${(e as Error).message}`, duration: 2500 });
     }
   }
 
@@ -189,7 +238,7 @@ struct ReportPage {
         .width('100%')
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
-      } else {
+      } else if (this.controller !== null) {
         Column() {
           PdfView({
             controller: this.controller,
@@ -257,6 +306,13 @@ struct ReportPage {
         .padding({ left: 8, right: 8, top: 6, bottom: 6 })
         .onClick(() => {
           this.open(true);
+        })
+      Text('浏览器')
+        .fontSize(13)
+        .fontColor('#4C8DFF')
+        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+        .onClick(() => {
+          this.openInBrowser();
         })
       Text('分享')
         .fontSize(13)

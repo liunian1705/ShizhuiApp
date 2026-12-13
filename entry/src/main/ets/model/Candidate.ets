@@ -14,6 +14,14 @@ export interface CandidateItem {
   rmse_mm: number;
   contact_ratio: number;
   section_img: string;
+  /** 未按「方向歧义」折半的匹配强度；板端新版本才返回，旧数据没有 → 可选 */
+  score_raw?: number;
+  /** 断口是否在面内旋转上存在等价解（圆断口会为 true） */
+  ambiguous?: boolean;
+  /** 边界接触率 0–1（板端扩展字段） */
+  boundary_contact?: number;
+  /** 是否通过四条判据（板端扩展字段） */
+  accepted?: boolean;
 }
 
 export interface MatchResult {

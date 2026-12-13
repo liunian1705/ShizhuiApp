@@ -93,6 +93,20 @@ struct ResultPage {
     return this.result.candidates.length > 0 && this.topScore() < LOW_CONFIDENCE;
   }
 
+  /** 顶部候选的匹配强度（未按方向歧义折半） */
+  private topStrength(): number {
+    if (this.result.candidates.length === 0) {
+      return 1;
+    }
+    const c: CandidateItem = this.result.candidates[0];
+    return c.score_raw === undefined ? c.score : c.score_raw;
+  }
+
+  /** 顶部候选的方向是否唯一（圆断口会不唯一） */
+  private topAmbiguous(): boolean {
+    return this.result.candidates.length > 0 && this.result.candidates[0].ambiguous === true;
+  }
+
   private async load(): Promise<void> {
     this.loading = true;
     this.hint = '';
@@ -100,6 +114,19 @@ struct ResultPage {
       try {
         const r: MatchResult = await MatchApi.match(this.baseUrl, this.pieceId, 3);
         this.result = r;
+        // 板端把「贴得多好」和「方向是否唯一」分开返回了：
+        // score 是折半后的综合分（用于排序/门禁），score_raw 才是匹配强度。
+        // 只显示 46.9% 会让人以为「没配上」，其实配得很准、只是方向有多个等价解。
+        if (r.candidates.length > 0) {
+          const top: CandidateItem = r.candidates[0];
+          const raw: number = top.score_raw === undefined ? top.score : top.score_raw;
+          if (top.ambiguous === true) {
+            this.hint = `匹配强度 ${formatScore(raw)}，但断口近似旋转对称，`
+              + `面内存在多个等价姿态（方向唯一性低），建议结合纹饰/壁厚人工定向`;
+          } else if (raw > top.score + 0.01) {
+            this.hint = `匹配强度 ${formatScore(raw)}，方向唯一性高`;
+          }
+        }
       } catch (e) {
         this.source = 'MOCK';
         this.loadMock();
@@ -233,7 +260,9 @@ struct ResultPage {
       Text('⚠')
         .fontSize(13)
         .fontColor('#8A5A00')
-      Text(`置信度偏低（${formatScore(this.topScore())}），建议人工复核`)
+      Text(this.topAmbiguous()
+        ? `综合分 ${formatScore(this.topScore())}（已含方向歧义折半）· 匹配强度 ${formatScore(this.topStrength())} · 方向唯一性低`
+        : `置信度偏低（${formatScore(this.topScore())}），建议人工复核`)
         .fontSize(12)
         .fontColor('#8A5A00')
     }
