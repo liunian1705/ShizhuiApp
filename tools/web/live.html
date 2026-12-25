@@ -123,6 +123,34 @@
   .hist-row .hs { color: var(--green); font-weight: 700; font-variant-numeric: tabular-nums; }
   .hist-row time { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 
+  .run-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--muted); }
+  .run-row label { flex: 0 0 42px; }
+  .run-row select, .run-row input[type="file"] {
+    flex: 1 1 auto; min-width: 0; font: inherit; font-size: 12px; color: #cfe0f3;
+    background: #0f1924; border: 1px solid #223244; border-radius: 7px; padding: 4px 6px;
+  }
+  .run-row input[type="file"] { padding: 3px 4px; color: var(--muted); }
+  .run-btn {
+    width: 100%; font: inherit; font-size: 13px; font-weight: 600; color: #eaf3ff; cursor: pointer;
+    background: #1d3a5e; border: 1px solid var(--blue); border-radius: 9px; padding: 8px 10px; margin-top: 4px;
+  }
+  .run-btn:hover { background: #244a78; }
+  .run-btn:disabled { opacity: .55; cursor: default; }
+  .run-log { margin-top: 6px; font-size: 11px; color: var(--muted); line-height: 1.6; white-space: pre-line; }
+  .run-log b { color: #cfe0f3; font-weight: 600; }
+  .run-log .bad { color: var(--red); }
+  .run-report { margin-top: 4px; }
+  .run-report a { color: #7fb7ff; font-size: 12px; text-decoration: underline; }
+  .modal-mask {
+    position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center;
+    background: rgba(4, 8, 12, .68); backdrop-filter: blur(4px);
+  }
+  .modal-mask.show { display: flex; }
+  .modal-box {
+    width: 440px; max-width: calc(100vw - 40px); background: var(--panel-2); border: 1px solid var(--line-2);
+    border-radius: 14px; padding: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, .55);
+  }
+
   /* ---------- stage ---------- */
   #stage { position: relative; min-width: 0; overflow: hidden; background: radial-gradient(circle at 50% 38%, #1b2634 0%, #0e141c 58%, #080b0f 100%); }
   #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: grab; }
@@ -197,6 +225,8 @@
     <div class="top-right">
       <div class="conn" id="conn"><i></i><span id="connText">连接中…</span></div>
       <div class="clock" id="clock">--:--:--</div>
+      <button class="toplink" id="btnOpenRun">发起任务</button>
+      <a class="toplink" id="reportLink" href="#" target="_blank" style="display:none">建议书 PDF</a>
       <a class="toplink" href="/3d" target="_blank">3D 预览</a>
       <a class="toplink" href="/" target="_blank">数据页</a>
       <button class="toplink" id="btnFull">全屏</button>
@@ -206,7 +236,7 @@
     <aside id="left">
       <section class="panel">
         <div class="panel-head"><h2>实时任务</h2><span class="pill" id="stagePill">等待中</span></div>
-        <div class="job-meta" id="jobMeta">等待手机端发起任务…</div>
+        <div class="job-meta" id="jobMeta">等待任务发起…</div>
         <div class="progress"><div class="progress-fill" id="progressFill"></div></div>
         <div class="steps" id="steps"></div>
       </section>
@@ -233,8 +263,8 @@
       </div>
       <div class="hud-status" id="status"></div>
       <div class="empty" id="empty">
-        <div class="empty-title" id="emptyTitle">等待手机端开始任务</div>
-        <div class="empty-sub" id="emptySub">打开 ShizhuiApp → 采集碎片 → 开始分析；<br>板端地址填本机局域网地址 <code id="lanUrl">http://&lt;电脑IP&gt;:8080</code></div>
+        <div class="empty-title" id="emptyTitle">等待任务开始</div>
+        <div class="empty-sub" id="emptySub">点击右上角“发起任务”，或用 ShizhuiApp 发起任务；<br>板端地址填本机局域网地址 <code id="lanUrl">http://&lt;电脑IP&gt;:8080</code></div>
       </div>
       <div class="toolbar">
         <button id="btnRotate" class="on" title="空格">自动旋转：开</button>
@@ -266,6 +296,22 @@
         <div id="candList" class="cand-list"><div class="muted">等待板端 /match 返回候选…</div></div>
       </section>
     </aside>
+  </div>
+</div>
+<div class="modal-mask" id="runModal">
+  <div class="modal-box">
+    <div class="panel-head"><h2>电脑端发起任务</h2><button class="toplink" id="btnCloseRun">关闭</button></div>
+    <div class="run-row"><label>碎片</label><select id="runPiece"></select></div>
+    <div class="run-row"><label>模式</label><select id="runMode">
+      <option value="quick">快速（无尺度匹配）</option>
+      <option value="product">精细（ArUco 换算 mm）</option>
+    </select></div>
+    <div class="run-row"><label>视频</label><input type="file" id="runVideo" accept="video/*"></div>
+    <div class="run-row"><label>基准卡</label><input type="file" id="runCard" accept="image/*"></div>
+    <div class="muted">不选文件时用占位素材，与手机端“联调模式”一致；真实板端会严格质检。手机端拍摄的视频也可在这里选入。</div>
+    <button class="run-btn" id="btnRun">开始分析（五步）</button>
+    <div class="run-log" id="runLog"></div>
+    <div class="run-report" id="runReport"></div>
   </div>
 </div>
 
@@ -803,10 +849,10 @@ function applySnapshot(data) {
       renderConclusion('', null);
     }
     const working = live.id && ['quality', 'upload', 'fracture'].indexOf(live.stage) >= 0;
-    $('emptyTitle').textContent = working ? '手机端任务进行中…' : '等待手机端开始任务';
+    $('emptyTitle').textContent = working ? '任务进行中…' : '等待任务开始';
     $('emptySub').innerHTML = working
       ? '当前阶段：' + esc(stageLabel(live)) + ' · 完成后这里自动显示 3D 拼合结果'
-      : '打开 ShizhuiApp → 采集碎片 → 开始分析；<br>板端地址填本机局域网地址 <code id="lanUrl">http://&lt;电脑IP&gt;:' + esc(String(location.port || 8080)) + '</code>';
+      : '点击右上角“发起任务”，或打开 ShizhuiApp 发起任务；<br>板端地址填本机局域网地址 <code id="lanUrl">http://&lt;电脑IP&gt;:' + esc(String(location.port || 8080)) + '</code>';
     $('empty').style.display = 'flex';
   }
 }
@@ -849,6 +895,130 @@ function connectEvents() {
     es.onerror = () => { sseOpen = false; setConn(); };
   } catch (e) { sseOpen = false; setConn(); }
 }
+
+/* ---------------- 电脑端发起任务（与手机端 JobPage 相同五步接口） ---------------- */
+let runBusy = false;
+let reportUrl = '';
+async function runFetchJson(url, opts) {
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error('HTTP ' + res.status + (text ? ' ' + text.slice(0, 160) : ''));
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+}
+async function runPipeline() {
+  if (runBusy) return;
+  runBusy = true;
+  const btn = $('btnRun');
+  btn.disabled = true;
+  $('runModal').classList.remove('show');
+  $('runLog').innerHTML = '';
+  $('runReport').innerHTML = '';
+  $('reportLink').style.display = 'none';
+  const piece = $('runPiece').value || 'P07';
+  const mode = $('runMode').value || 'quick';
+  const lines = [];
+  const step = (txt) => {
+    lines.push(txt);
+    $('runLog').innerHTML = lines.join('\n');
+  };
+  step('开始：' + esc(piece) + '（' + (mode === 'quick' ? '快速' : '精细') + '）');
+  const started = Date.now();
+  try {
+    // ① 质检 /quality：视频 + 基准卡
+    const fd1 = new FormData();
+    const vf = $('runVideo').files && $('runVideo').files[0];
+    const cf = $('runCard').files && $('runCard').files[0];
+    fd1.append('raw.mp4', vf || new Blob(['shizhui demo video'], { type: 'video/mp4' }), vf ? vf.name : 'demo_video.mp4');
+    fd1.append('card.jpg', cf || new Blob(['shizhui demo card'], { type: 'image/jpeg' }), cf ? cf.name : 'demo_card.jpg');
+    const q = await runFetchJson('/quality', { method: 'POST', body: fd1 });
+    if (!q || !q.pass) {
+      throw new Error('质检未通过：' + ((q && q.reason) || 'unknown'));
+    }
+    step('① 质检通过 · ' + esc(String(q.n_frames)) + ' 帧');
+
+    // ② 上传 /piece/upload：模型 + meta.json
+    const glbRes = await fetch('/models/piece.glb');
+    if (!glbRes.ok) {
+      throw new Error('读取 piece.glb 失败 HTTP ' + glbRes.status);
+    }
+    const glbBuf = await glbRes.arrayBuffer();
+    const meta = {
+      piece_id: piece,
+      material: 'ceramic',
+      capture_mode: mode === 'quick' ? 'quick' : 'product',
+      scale_source: mode === 'quick' ? 'none' : 'aruco',
+      card_version: 'v1',
+      thickness_mm: 6.2,
+      max_chord_mm: 78.4,
+      reference: '',
+      shot_date: '2026-12-05',
+      operator: 'PC',
+      n_frames: 38,
+      quality: { pass: true, lap_var_median: 214.7, overexp_ratio: 0.004, coverage_deg: 182 },
+      notes: 'PC 演示任务'
+    };
+    const fd2 = new FormData();
+    fd2.append('model', new Blob([glbBuf], { type: 'model/gltf-binary' }), piece + '.glb');
+    fd2.append('meta.json', new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'meta.json');
+    const up = await runFetchJson('/piece/upload', { method: 'POST', body: fd2 });
+    if (!up || !up.ok) {
+      throw new Error('上传失败');
+    }
+    step('② 上传完成 · ' + esc(up.piece_id || piece));
+
+    // ③ 断口 /fracture
+    const fr = await runFetchJson('/fracture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piece_id: piece, auto: true })
+    });
+    step('③ 断口分析 · ' + Number(fr.fracture_area_mm2).toFixed(1) + ' mm² · IoU ' + Number(fr.iou_est).toFixed(2));
+
+    // ④ 匹配 /match
+    const mt = await runFetchJson('/match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ piece_id: piece, top_k: 3 })
+    });
+    const top = mt && mt.candidates && mt.candidates[0];
+    step('④ 匹配完成 · Top1 ' + (top ? esc(top.piece_id) + ' ' + pct(top.score) : '—') + ' · ' + esc(String(mt.elapsed_ms || '—')) + ' ms');
+
+    // ⑤ 报告 /report/pdf
+    const rep = await fetch('/report/pdf?piece_id=' + encodeURIComponent(piece) + '&fresh=0');
+    if (!rep.ok) {
+      throw new Error('报告生成失败 HTTP ' + rep.status);
+    }
+    const pdfBuf = await rep.arrayBuffer();
+    if (reportUrl) {
+      URL.revokeObjectURL(reportUrl);
+    }
+    reportUrl = URL.createObjectURL(new Blob([pdfBuf], { type: 'application/pdf' }));
+    $('runReport').innerHTML = '<a href="' + reportUrl + '" target="_blank">打开缀合建议书 PDF（' + Math.round(pdfBuf.byteLength / 1024) + ' KB）</a>';
+    $('reportLink').href = reportUrl;
+    $('reportLink').style.display = 'inline-block';
+    step('⑤ 报告已生成 · ' + Math.round(pdfBuf.byteLength / 1024) + ' KB');
+    step('完成 · 用时 ' + ((Date.now() - started) / 1000).toFixed(1) + ' s');
+  } catch (e) {
+    lines.push('<span class="bad">失败：' + esc((e && e.message) || String(e)) + '</span>');
+    $('runLog').innerHTML = lines.join('\n');
+    $('runModal').classList.add('show');
+  } finally {
+    runBusy = false;
+    btn.disabled = false;
+  }
+}
+$('btnRun').addEventListener('click', runPipeline);
+$('btnOpenRun').addEventListener('click', () => $('runModal').classList.add('show'));
+$('btnCloseRun').addEventListener('click', () => $('runModal').classList.remove('show'));
+$('runModal').addEventListener('click', (e) => {
+  if (e.target === $('runModal')) $('runModal').classList.remove('show');
+});
 
 /* ---------------- controls ---------------- */
 function toggleRotate() {
@@ -950,13 +1120,27 @@ animate();
       for (const p of (st.pieces || [])) pieceNames[p.id] = p.name || '';
     }
   } catch (e) { /* ignore */ }
-  if (new URLSearchParams(location.search).get('noss') === '1') {
+  const params = new URLSearchParams(location.search);
+  const sel = $('runPiece');
+  const ids = Object.keys(pieceNames);
+  sel.innerHTML = ids.map((id) => '<option value="' + esc(id) + '">' + esc(id) + ' ' + esc(pieceNames[id]) + '</option>').join('') || '<option value="P07">P07</option>';
+  if (pieceNames['P07']) {
+    sel.value = 'P07';
+  }
+  const wantPiece = params.get('piece');
+  if (wantPiece && ids.indexOf(wantPiece) >= 0) {
+    sel.value = wantPiece;
+  }
+  if (params.get('noss') === '1') {
     lastPollOk = true;
   } else {
     connectEvents();
   }
   await pollLive();
   setInterval(pollLive, 4000);
+  if (params.get('autorun')) {
+    setTimeout(runPipeline, 500);
+  }
 })();
 </script>
 </body>
