@@ -576,19 +576,22 @@ const server = http.createServer(function (req, res) {
 
   // 其余板端接口先给桩，方便 App 后续联调
   if (req.method === 'POST' && p === '/quality') {
-    const requestBytes = Number(req.headers['content-length'] || 0);
-    const result = { pass: true, reason: '', suggestion: '', n_frames: 38 };
-    beginLive();
-    setLiveStep('quality', 'ok', {
-      pass: result.pass,
-      reason: result.reason,
-      suggestion: result.suggestion,
-      n_frames: result.n_frames,
-      request_bytes: requestBytes
+    // 必须先把请求体读完再响应，否则几十 MB 的视频上传会被提前断流
+    let requestBytes = 0;
+    req.on('data', function (chunk) { requestBytes += chunk.length; });
+    req.on('end', function () {
+      const result = { pass: true, reason: '', suggestion: '', n_frames: 38 };
+      beginLive();
+      setLiveStep('quality', 'ok', {
+        pass: result.pass,
+        reason: result.reason,
+        suggestion: result.suggestion,
+        n_frames: result.n_frames,
+        request_bytes: requestBytes
+      });
+      broadcastLive();
+      sendJson(res, 200, result);
     });
-    broadcastLive();
-    req.resume();
-    sendJson(res, 200, result);
     return;
   }
   if (req.method === 'POST' && p === '/piece/upload') {

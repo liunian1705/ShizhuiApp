@@ -173,8 +173,10 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 | `/report/pdf` | GET | `?piece_id=P03[&fresh=1]` | A4 八页 PDF（`application/pdf`）；`fresh=1` 强制重新生成 |
 
 App 端任务流在「引导页 → 任务流」：五步串行，显示每步耗时，失败可重试。上传走内存 multipart，
-**单文件上限 40 MB**（10 秒 1080p 视频通常 20–30 MB）；超限需要先降码率，或让板端支持 `request.uploadFile`
-的分片上传。`/version` 是可选接口，用于引导页显示板端版本。
+**单文件上限 100 MB**（采集页 1080p / 8 Mbps 录制，10 秒约 10 MB、20 秒约 20 MB）；
+上传走内存拼装，超过 60 MB 时内存峰值和耗时都会明显上升，建议拍摄 10–20 秒即可。
+更大文件可改用 `request.uploadFile` 的流式上传（拿不到响应体，需要板端配合回查任务结果）。
+`/version` 是可选接口，用于引导页显示板端版本。
 
 CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 BOM，Excel 直接打开不乱码。
 

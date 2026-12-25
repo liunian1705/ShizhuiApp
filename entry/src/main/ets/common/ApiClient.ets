@@ -7,15 +7,16 @@
  * /match 仍由 MatchApi 负责（结果页复用）。
  *
  * 说明：multipart 由内存拼装后走 http.request，便于直接拿到 JSON 响应；
- * 单文件上限 40 MB（10 秒 1080p 视频通常在 20–30 MB）。超限请先降码率或改用
- * request.uploadFile（拿到不到响应体，需要板端配合回查任务结果）。
+ * 单文件上限 100 MB（10 秒 1080p 视频通常在 20–30 MB，录制比特率 8 Mbps）。
+ * 上传上限放宽后单次请求内存峰值约为文件大小的 2–3 倍，超过 60 MB 的视频建议缩短时长；
+ * 若后续要传更大的文件，改用 request.uploadFile（拿到不到响应体，需要板端配合回查任务结果）。
  */
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { normalizeBoardUrl } from './BoardUrl';
 
-const MAX_UPLOAD_BYTES: number = 40 * 1024 * 1024;
+const MAX_UPLOAD_BYTES: number = 100 * 1024 * 1024;
 
 export interface QualityResult {
   pass: boolean;
@@ -51,7 +52,7 @@ export class ApiClient {
   private static readFile(path: string): ArrayBuffer {
     const stat = fs.statSync(path);
     if (stat.size > MAX_UPLOAD_BYTES) {
-      throw new Error(`文件超过 40MB（${(stat.size / 1048576).toFixed(1)}MB）`);
+      throw new Error(`文件超过 100MB（${(stat.size / 1048576).toFixed(1)}MB），请缩短拍摄时长或降低录制分辨率`);
     }
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
     const buffer = new ArrayBuffer(stat.size);
@@ -136,7 +137,7 @@ export class ApiClient {
       { name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath },
       { name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 60000);
+    const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 180000);
     return JSON.parse(text) as QualityResult;
   }
 
@@ -147,7 +148,7 @@ export class ApiClient {
       { name: 'model', filename: `${pieceId}.glb`, contentType: 'model/gltf-binary', path: glbPath },
       { name: 'meta.json', filename: 'meta.json', contentType: 'application/json', path: metaPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 120000);
+    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 180000);
     return JSON.parse(text) as UploadResult;
   }
 
