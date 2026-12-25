@@ -10,6 +10,7 @@ import { PieceInfo, PiecesFile } from '../model/Piece';
 import { DecisionRecord, RecordStats } from '../model/Records';
 import { RecordStore } from '../common/RecordStore';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
+import { normalizeBoardUrl } from '../common/BoardUrl';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 
 interface ResultParams {
@@ -61,13 +62,14 @@ struct HomePage {
       const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'shizhui_cfg' });
       const v: string = store.getSync('board_url', DEFAULT_BOARD_URL) as string;
       if (v !== undefined && v.length > 0) {
-        this.boardUrl = v;
+        this.boardUrl = normalizeBoardUrl(v);
       }
     } catch (e) {
     }
   }
 
   private saveUrl(): void {
+    this.boardUrl = normalizeBoardUrl(this.boardUrl);
     const ctx: common.Context | undefined = this.hostContext();
     if (ctx === undefined) {
       return;
@@ -205,8 +207,12 @@ struct HomePage {
     if (this.testing) {
       return;
     }
-    this.testing = true;
     this.saveUrl();
+    if (this.boardUrl.length === 0) {
+      promptAction.showToast({ message: '请先填写板端地址，例如 http://10.0.0.2:8080', duration: 2500 });
+      return;
+    }
+    this.testing = true;
     const ok: boolean = await MatchApi.ping(this.boardUrl);
     this.connected = ok;
     this.boardVersion = ok ? await MatchApi.version(this.boardUrl) : '';
@@ -230,11 +236,7 @@ struct HomePage {
       if (value === undefined || value.length === 0) {
         return;
       }
-      value = value.trim();
-      if (!value.startsWith('http://') && !value.startsWith('https://')) {
-        value = 'http://' + value;
-      }
-      this.boardUrl = value;
+      this.boardUrl = normalizeBoardUrl(value);
       this.saveUrl();
       promptAction.showToast({ message: '已填入板端地址', duration: 1500 });
     } catch (e) {
@@ -347,6 +349,9 @@ struct HomePage {
           .borderRadius(8)
           .onChange((v: string) => {
             this.boardUrl = v;
+          })
+          .onBlur(() => {
+            this.saveUrl();
           })
         Button(this.testing ? '检测中…' : '检测')
           .fontSize(12)

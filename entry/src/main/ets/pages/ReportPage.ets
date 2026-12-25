@@ -14,6 +14,7 @@ import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { ApiClient } from '../common/ApiClient';
 import { PdfCache } from '../common/PdfCache';
 import { DEFAULT_BOARD_URL } from '../common/MatchApi';
+import { normalizeBoardUrl } from '../common/BoardUrl';
 
 interface ReportParams {
   pieceId?: string;
@@ -53,18 +54,20 @@ struct ReportPage {
 
   aboutToAppear(): void {
     const params: ReportParams = router.getParams() as ReportParams;
+    let hasParamBase: boolean = false;
     if (params !== undefined && params !== null) {
       if (params.pieceId !== undefined && params.pieceId.length > 0) {
         this.pieceId = params.pieceId;
       }
       if (params.baseUrl !== undefined && params.baseUrl.length > 0) {
-        this.baseUrl = params.baseUrl;
+        this.baseUrl = normalizeBoardUrl(params.baseUrl);
+        hasParamBase = true;
       }
       if (params.path !== undefined && params.path.length > 0) {
         this.filePath = params.path;
       }
     }
-    this.loadCfg();
+    this.loadCfg(hasParamBase);
   }
 
   aboutToDisappear(): void {
@@ -78,18 +81,19 @@ struct ReportPage {
     return this.getUIContext().getHostContext();
   }
 
-  private loadCfg(): void {
+  private loadCfg(hasParamBase: boolean): void {
     const ctx: common.Context | undefined = this.ctx();
-    if (ctx !== undefined) {
+    if (ctx !== undefined && !hasParamBase) {
       try {
         const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'shizhui_cfg' });
-        const v: string = store.getSync('board_url', this.baseUrl) as string;
+        const v: string = store.getSync('board_url', DEFAULT_BOARD_URL) as string;
         if (v !== undefined && v.length > 0) {
-          this.baseUrl = v;
+          this.baseUrl = normalizeBoardUrl(v);
         }
       } catch (e) {
       }
     }
+    this.baseUrl = normalizeBoardUrl(this.baseUrl);
     this.open(false);
   }
 

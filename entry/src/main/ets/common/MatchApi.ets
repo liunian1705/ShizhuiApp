@@ -4,6 +4,7 @@
  */
 import { http } from '@kit.NetworkKit';
 import { MatchResult } from '../model/Candidate';
+import { normalizeBoardUrl } from './BoardUrl';
 
 interface BoardVersion {
   version?: string;
@@ -22,9 +23,13 @@ export class MatchApi {
    * 指南 8.7 提醒 RK3588 会降频变慢，别把超时卡在 30s 上自己坑自己）。
    */
   static async match(baseUrl: string, pieceId: string, topk: number): Promise<MatchResult> {
+    const base: string = normalizeBoardUrl(baseUrl);
+    if (base.length === 0) {
+      throw new Error('板端地址为空，请先在首页填写板端地址');
+    }
     const req = http.createHttp();
     try {
-      const resp: http.HttpResponse = await req.request(`${baseUrl}/match`, {
+      const resp: http.HttpResponse = await req.request(`${base}/match`, {
         method: http.RequestMethod.POST,
         header: { 'Content-Type': 'application/json' },
         extraData: JSON.stringify({ piece_id: pieceId, topk: topk }),
@@ -50,9 +55,13 @@ export class MatchApi {
 
   /** GET /version：板端版本。板端可以不实现，失败时返回空串，页面显示「—」 */
   static async version(baseUrl: string): Promise<string> {
+    const base: string = normalizeBoardUrl(baseUrl);
+    if (base.length === 0) {
+      return '';
+    }
     const req = http.createHttp();
     try {
-      const resp: http.HttpResponse = await req.request(`${baseUrl}/version`, {
+      const resp: http.HttpResponse = await req.request(`${base}/version`, {
         method: http.RequestMethod.GET,
         connectTimeout: 2000,
         readTimeout: 2000,
@@ -72,9 +81,13 @@ export class MatchApi {
 
   /** GET /quality 之外的连通性探针：给引导页用（P1-4），失败不代表板端坏，也可能只是没开这个路由 */
   static async ping(baseUrl: string): Promise<boolean> {
+    const base: string = normalizeBoardUrl(baseUrl);
+    if (base.length === 0) {
+      return false;
+    }
     const req = http.createHttp();
     try {
-      const resp: http.HttpResponse = await req.request(baseUrl, {
+      const resp: http.HttpResponse = await req.request(base, {
         method: http.RequestMethod.GET,
         connectTimeout: 3000,
         readTimeout: 3000

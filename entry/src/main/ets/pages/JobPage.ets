@@ -10,6 +10,7 @@ import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { ApiClient } from '../common/ApiClient';
 import { PdfCache } from '../common/PdfCache';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
+import { normalizeBoardUrl } from '../common/BoardUrl';
 import { MatchResult, CandidateItem, formatScore } from '../model/Candidate';
 
 interface JobStep {
@@ -50,6 +51,7 @@ interface JobParams {
   scaleSource?: string;
   scaleValue?: number;
   reference?: string;
+  baseUrl?: string;
 }
 
 interface JobRouteParams {
@@ -83,7 +85,12 @@ struct JobPage {
   aboutToAppear(): void {
     this.steps = this.initSteps();
     const params: JobParams = router.getParams() as JobParams;
+    let hasParamBase: boolean = false;
     if (params !== undefined && params !== null) {
+      if (params.baseUrl !== undefined && params.baseUrl.length > 0) {
+        this.boardUrl = normalizeBoardUrl(params.baseUrl);
+        hasParamBase = true;
+      }
       if (params.pieceId !== undefined && params.pieceId.length > 0) {
         this.pieceId = params.pieceId;
       }
@@ -112,12 +119,29 @@ struct JobPage {
     if (ctx === undefined) {
       return;
     }
+    if (!hasParamBase) {
+      try {
+        const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'shizhui_cfg' });
+        const v: string = store.getSync('board_url', DEFAULT_BOARD_URL) as string;
+        if (v !== undefined && v.length > 0) {
+          this.boardUrl = normalizeBoardUrl(v);
+        }
+      } catch (e) {
+      }
+    }
+  }
+
+  private saveUrl(): void {
+    this.boardUrl = normalizeBoardUrl(this.boardUrl);
+    const ctx: common.Context | undefined = this.hostContext();
+    if (ctx === undefined) {
+      return;
+    }
     try {
       const store: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: 'shizhui_cfg' });
-      const v: string = store.getSync('board_url', DEFAULT_BOARD_URL) as string;
-      if (v !== undefined && v.length > 0) {
-        this.boardUrl = v;
-      }
+      store.putSync('board_url', this.boardUrl);
+      store.flush().catch(() => {
+      });
     } catch (e) {
     }
   }
@@ -287,6 +311,11 @@ struct JobPage {
     if (this.running) {
       return;
     }
+    this.saveUrl();
+    if (this.boardUrl.length === 0) {
+      promptAction.showToast({ message: '请先填写板端地址（电脑/板端的局域网 IP:端口）', duration: 2500 });
+      return;
+    }
     this.running = true;
     this.hasMatch = false;
     try {
@@ -306,7 +335,9 @@ struct JobPage {
       } catch (e) {
         this.setStep(i, 'FAIL', (e as Error).message, Date.now() - t0);
         this.running = false;
-        promptAction.showToast({ message: `第 ${i + 1} 步失败，可重试`, duration: 2500 });
+        const reason: string = (e as Error).message;
+        const short: string = reason.length > 48 ? reason.substring(0, 48) : reason;
+        promptAction.showToast({ message: `第 ${i + 1} 步失败：${short}`, duration: 3000 });
         return;
       }
     }
@@ -438,6 +469,9 @@ struct JobPage {
           .borderRadius(8)
           .onChange((v: string) => {
             this.boardUrl = v;
+          })
+          .onBlur(() => {
+            this.saveUrl();
           })
       }
       .width('100%')

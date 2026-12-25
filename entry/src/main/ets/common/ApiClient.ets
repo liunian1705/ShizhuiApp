@@ -13,6 +13,7 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { normalizeBoardUrl } from './BoardUrl';
 
 const MAX_UPLOAD_BYTES: number = 40 * 1024 * 1024;
 
@@ -130,37 +131,41 @@ export class ApiClient {
 
   /** ① 质检：失败不进入后续流程 */
   static async quality(baseUrl: string, videoPath: string, cardPath: string): Promise<QualityResult> {
+    const base: string = normalizeBoardUrl(baseUrl);
     const parts: FilePart[] = [
       { name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath },
       { name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${baseUrl}/quality`, parts, 60000);
+    const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 60000);
     return JSON.parse(text) as QualityResult;
   }
 
   /** ② 上传单品重建结果：P0X.glb + meta.json */
   static async uploadPiece(baseUrl: string, glbPath: string, metaPath: string, pieceId: string): Promise<UploadResult> {
+    const base: string = normalizeBoardUrl(baseUrl);
     const parts: FilePart[] = [
       { name: 'model', filename: `${pieceId}.glb`, contentType: 'model/gltf-binary', path: glbPath },
       { name: 'meta.json', filename: 'meta.json', contentType: 'application/json', path: metaPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${baseUrl}/piece/upload`, parts, 120000);
+    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 120000);
     return JSON.parse(text) as UploadResult;
   }
 
   /** ③ 断口分割 */
   static async fracture(baseUrl: string, pieceId: string): Promise<FractureResult> {
+    const base: string = normalizeBoardUrl(baseUrl);
     const body: string = JSON.stringify({ piece_id: pieceId, auto: true });
-    const text: string = await ApiClient.postJson(`${baseUrl}/fracture`, body, 120000);
+    const text: string = await ApiClient.postJson(`${base}/fracture`, body, 120000);
     return JSON.parse(text) as FractureResult;
   }
 
   /** ⑤ 缀合建议书 PDF（板端生成，手机只负责预览/导出） */
   static async reportPdf(baseUrl: string, pieceId: string, fresh: boolean = false): Promise<ArrayBuffer> {
+    const base: string = normalizeBoardUrl(baseUrl);
     const req = http.createHttp();
     try {
       const q: string = fresh ? '&fresh=1' : '';
-      const resp: http.HttpResponse = await req.request(`${baseUrl}/report/pdf?piece_id=${encodeURIComponent(pieceId)}${q}`, {
+      const resp: http.HttpResponse = await req.request(`${base}/report/pdf?piece_id=${encodeURIComponent(pieceId)}${q}`, {
         method: http.RequestMethod.GET,
         connectTimeout: 5000,
         readTimeout: 120000,
@@ -177,9 +182,10 @@ export class ApiClient {
 
   /** ⑤ 缀合建议书（原样返回文本，页面直接展示） */
   static async reportText(baseUrl: string, pieceId: string): Promise<string> {
+    const base: string = normalizeBoardUrl(baseUrl);
     const req = http.createHttp();
     try {
-      const resp: http.HttpResponse = await req.request(`${baseUrl}/report?piece_id=${pieceId}`, {
+      const resp: http.HttpResponse = await req.request(`${base}/report?piece_id=${encodeURIComponent(pieceId)}`, {
         method: http.RequestMethod.GET,
         connectTimeout: 5000,
         readTimeout: 60000,

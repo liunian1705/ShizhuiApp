@@ -452,7 +452,8 @@ function serveStatic(res, base, rel) {
 
 const server = http.createServer(function (req, res) {
   const url = new URL(req.url, 'http://localhost');
-  const p = url.pathname;
+  // 容忍客户端把基础地址写成 "...:8080/"，避免拼出 //quality 之类的路径匹配失败
+  const p = url.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
   console.log(new Date().toLocaleTimeString(), req.method, p);
 
   if (req.method === 'OPTIONS') {

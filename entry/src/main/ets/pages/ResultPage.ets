@@ -17,6 +17,7 @@ import {
 import { ScoreBar } from '../components/ScoreBar';
 import { PairViewer } from '../components/PairViewer';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
+import { normalizeBoardUrl } from '../common/BoardUrl';
 
 interface ResultParams {
   pieceId?: string;
@@ -63,7 +64,7 @@ struct ResultPage {
         this.source = params.source;
       }
       if (params.baseUrl !== undefined && params.baseUrl.length > 0) {
-        this.baseUrl = params.baseUrl;
+        this.baseUrl = normalizeBoardUrl(params.baseUrl);
       }
       if (params.demo !== undefined && params.demo.length > 0) {
         this.demo = params.demo;
