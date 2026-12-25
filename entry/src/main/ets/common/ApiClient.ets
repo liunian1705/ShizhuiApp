@@ -89,12 +89,17 @@ export class ApiClient {
     return out.buffer as ArrayBuffer;
   }
 
-  private static async postJson(url: string, body: string, readTimeout: number): Promise<string> {
+  private static async postJson(url: string, body: string, readTimeout: number,
+    jobId: string = ''): Promise<string> {
     const req = http.createHttp();
     try {
+      const header: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (jobId.length > 0) {
+        header['X-Job-Id'] = jobId;
+      }
       const resp: http.HttpResponse = await req.request(url, {
         method: http.RequestMethod.POST,
-        header: { 'Content-Type': 'application/json' },
+        header: header,
         extraData: body,
         connectTimeout: 5000,
         readTimeout: readTimeout,
@@ -109,14 +114,19 @@ export class ApiClient {
     }
   }
 
-  private static async postMultipart(url: string, parts: FilePart[], readTimeout: number): Promise<string> {
+  private static async postMultipart(url: string, parts: FilePart[], readTimeout: number,
+    jobId: string = ''): Promise<string> {
     const boundary: string = ApiClient.newBoundary();
     const body: ArrayBuffer = ApiClient.buildMultipart(boundary, parts);
     const req = http.createHttp();
     try {
+      const header: Record<string, string> = { 'Content-Type': `multipart/form-data; boundary=${boundary}` };
+      if (jobId.length > 0) {
+        header['X-Job-Id'] = jobId;
+      }
       const resp: http.HttpResponse = await req.request(url, {
         method: http.RequestMethod.POST,
-        header: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        header: header,
         extraData: body,
         connectTimeout: 5000,
         readTimeout: readTimeout,
@@ -170,44 +180,52 @@ export class ApiClient {
   }
 
   /** ① 质检：失败不进入后续流程 */
-  static async quality(baseUrl: string, videoPath: string, cardPath: string): Promise<QualityResult> {
+  static async quality(baseUrl: string, videoPath: string, cardPath: string,
+    jobId: string = ''): Promise<QualityResult> {
     const base: string = normalizeBoardUrl(baseUrl);
     await ApiClient.pingBoard(base);
     const parts: FilePart[] = [
       { name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath },
       { name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 180000);
+    const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 180000, jobId);
     return JSON.parse(text) as QualityResult;
   }
 
   /** ② 上传单品重建结果：P0X.glb + meta.json */
-  static async uploadPiece(baseUrl: string, glbPath: string, metaPath: string, pieceId: string): Promise<UploadResult> {
+  static async uploadPiece(baseUrl: string, glbPath: string, metaPath: string, pieceId: string,
+    jobId: string = ''): Promise<UploadResult> {
     const base: string = normalizeBoardUrl(baseUrl);
     const parts: FilePart[] = [
       { name: 'model', filename: `${pieceId}.glb`, contentType: 'model/gltf-binary', path: glbPath },
       { name: 'meta.json', filename: 'meta.json', contentType: 'application/json', path: metaPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 180000);
+    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 180000, jobId);
     return JSON.parse(text) as UploadResult;
   }
 
   /** ③ 断口分割 */
-  static async fracture(baseUrl: string, pieceId: string): Promise<FractureResult> {
+  static async fracture(baseUrl: string, pieceId: string, jobId: string = ''): Promise<FractureResult> {
     const base: string = normalizeBoardUrl(baseUrl);
     const body: string = JSON.stringify({ piece_id: pieceId, auto: true });
-    const text: string = await ApiClient.postJson(`${base}/fracture`, body, 120000);
+    const text: string = await ApiClient.postJson(`${base}/fracture`, body, 120000, jobId);
     return JSON.parse(text) as FractureResult;
   }
 
   /** ⑤ 缀合建议书 PDF（板端生成，手机只负责预览/导出） */
-  static async reportPdf(baseUrl: string, pieceId: string, fresh: boolean = false): Promise<ArrayBuffer> {
+  static async reportPdf(baseUrl: string, pieceId: string, fresh: boolean = false,
+    jobId: string = ''): Promise<ArrayBuffer> {
     const base: string = normalizeBoardUrl(baseUrl);
     const req = http.createHttp();
     try {
       const q: string = fresh ? '&fresh=1' : '';
+      const header: Record<string, string> = {};
+      if (jobId.length > 0) {
+        header['X-Job-Id'] = jobId;
+      }
       const resp: http.HttpResponse = await req.request(`${base}/report/pdf?piece_id=${encodeURIComponent(pieceId)}${q}`, {
         method: http.RequestMethod.GET,
+        header: header,
         connectTimeout: 5000,
         readTimeout: 120000,
         expectDataType: http.HttpDataType.ARRAY_BUFFER

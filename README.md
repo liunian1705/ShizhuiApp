@@ -17,7 +17,8 @@
 - **详情页**：配准剖面图（`section_img`）、三项证据、接受 / 否决（四选一理由）
 - **人在回路**：接受与否决写入本地记录，可一键导出 CSV（`piece_id,candidate_id,action,reason,score,time`）
 - **采集页（MVP）**：Camera Kit 预览、**手动开始/停止录制**（建议 10–20 秒）、构图引导框、录后抽 10 帧质检（锐度/过曝/欠曝，提示第几秒糊）；**快速模式**不要求基准卡（板端做无尺度相似匹配），**精细模式**支持基准卡 / 参照物 / 输入尺寸三种尺度来源
-- **板端任务流**：`/quality → /piece/upload → /fracture → /match → /report/pdf` 五步串行，带步骤进度、耗时、超时与失败重试；没有采集页时可直接选手机里的视频/基准卡照片跑通全链路
+- **我的数据库（方案 B）**：进入「引导页 → 我的数据库」，可新建并命名自己的碎片库、预导入多个 `.glb` 碎片模型（可重命名库、删除碎片或整库）；手机每次只拍一个新碎片，分析前在任务页选「库内比对」并指定数据库
+- **板端任务流（方案 A / B 可选）**：分析前选择分析方式——**双片互拼**（方案 A：上传两个碎片视频，板端分别重建后互相比对，返回两片拼接结果）或**库内比对**（方案 B：上传一个新碎片视频，与所选数据库中的预导入碎片比对）；`/quality → /piece/upload → /fracture → /match → /report/pdf` 五步串行，带步骤进度、耗时、超时与失败重试；没有采集页时可直接选手机里的视频/基准卡照片跑通全链路
 - **缀合建议书（PDF）**：板端按 A4 八页生成（封面、结论摘要、候选清单、形/纹证据、采集质量、人工核验、方法与限制），手机 `GET /report/pdf` 拉取、本地缓存后用 PDF Kit 的 `PdfView` 预览，可交给系统分享；报告编号形如 `R-20261206-P07-001`
 - **历史页**：今日/接受率/否决统计、**否决理由分布**、按碎片汇总、完整记录列表、CSV 导出、清空
 - **双数据源**：板端 `POST /match` 优先，失败自动回落 `rawfile/mock` 演示数据
@@ -96,8 +97,10 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 │       │   ├── pages/DetailPage.ets        详情页（剖面图 + 接受/否决）
 │       │   ├── pages/HistoryPage.ets       历史页（记录 + CSV 导出）
 │       │   ├── pages/ReportPage.ets        建议书 PDF 预览
+│       │   ├── pages/LibraryPage.ets       我的数据库（新建/命名/导入/删除库与碎片）
 │       │   ├── common/ApiClient.ets        五接口客户端（multipart / PDF）
 │       │   ├── common/MatchApi.ets         板端 HTTP 接口层
+│       │   ├── common/LibraryApi.ets       用户碎片数据库接口客户端
 │       │   ├── common/PdfCache.ets         建议书 PDF 本地缓存
 │       │   ├── common/RecordStore.ets      本地处理记录
 │       │   ├── common/CsvExport.ets        CSV 导出
@@ -109,6 +112,7 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 │           ├── rawfile/mock/sections/*.png        配准剖面示意图
 │           └── rawfile/models/piece.glb           演示用碎陶片模型
 ├── tools/mock-server.js         电脑端演示数据服务
+├── tools/mock-libraries/        电脑演示服务的用户数据库运行时数据（不入库）
 ├── tools/web/viewer3d.html      大屏 3D 拼合预览页（three.js 已本地化到 tools/web/vendor/）
 ├── tools/web/live.html          大屏实时监测页（SSE 实时接收板端数据 + 3D 拼合结果）
 ├── tools/report/report_pdf.py   建议书 PDF 生成器（Pillow 画 A4 八页）
@@ -125,8 +129,11 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 请求：
 
 ```json
-{ "piece_id": "P03", "topk": 3 }
+{ "piece_id": "P03", "topk": 3, "mode": "pair", "candidate_id": "P07" }
 ```
+
+`mode` 可选值：`pair`（方案 A 双片互拼，需同时传 `candidate_id`）或 `library`（方案 B 库内比对，需传 `library_id`）；不传时兼容旧行为。
+请求头 `X-Job-Id` 可选：手机任务页会带上同一个任务号，板端据此把 5 个接口的进度聚合成电脑端的同一条实时任务。
 
 响应：
 
@@ -172,6 +179,19 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 | `/report` | GET | `?piece_id=P03` | 缀合建议书（JSON，页面原样展示） |
 | `/report/pdf` | GET | `?piece_id=P03[&fresh=1]` | A4 八页 PDF（`application/pdf`）；`fresh=1` 强制重新生成 |
 
+### 用户碎片数据库（电脑演示服务）
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/libraries` | GET | 列出所有数据库（首次启动自动生成含 P01/P03/P07 的「演示库」） |
+| `/libraries` | POST | 新建数据库 `{name}` |
+| `/libraries/{id}/rename` | POST | 重命名 `{name}` |
+| `/libraries/{id}` | DELETE | 删除整个数据库及其模型文件 |
+| `/libraries/{id}/pieces` | POST | multipart 导入碎片：`meta`（`{piece_id, name, material, ...}`）+ `model`（`.glb`）；同片号覆盖 |
+| `/libraries/{id}/pieces/{piece}` | DELETE | 从库中删除一个碎片 |
+
+电脑端演示服务的 `library` 匹配是用库中片段的展示信息合成演示分数；真实的几何/纹饰匹配仍由板端算法完成，App 与电脑端只负责上传、选择与展示。
+
 App 端任务流在「引导页 → 任务流」：五步串行，显示每步耗时，失败可重试。上传走内存 multipart，
 **单文件上限 100 MB**（采集页 1080p / 8 Mbps 录制，10 秒约 10 MB、20 秒约 20 MB）；
 上传走内存拼装，超过 60 MB 时内存峰值和耗时都会明显上升，建议拍摄 10–20 秒即可。
@@ -211,6 +231,7 @@ CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 
 - 建议书的「纹理带展开图」仍是占位（板端尚未输出该图）；报告页只做预览与系统分享，未做本地另存为 PDF
 - 设备没有 PDF Kit 时，报告页不再崩溃：会自动降级为缓存提示，并可用「浏览器」直接打开板端 `/report/pdf`；分享依赖系统有 PDF 接收方
 - 分布式流转（手机 → 平板）未实现
+- 「我的数据库」与库内比对目前由电脑演示服务（`tools/mock-libraries/`）持久化并把关；真实板端需按上表接口实现，板端 `/match` 的 `library` 模式需要用库中碎片做真实匹配
 - 3D 模型与剖面图均为演示示意，真实数据由板端提供；`rawfile/models/pairs/*.glb` 与 `rawfile/audio/snap.wav` 由 `tools/make_demo_assets.py` 从 `piece.glb` 程序化切分生成，仅用于演示
 
 ## 许可证

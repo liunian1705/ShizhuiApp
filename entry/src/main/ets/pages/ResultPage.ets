@@ -24,6 +24,9 @@ interface ResultParams {
   source?: string;
   baseUrl?: string;
   demo?: string;
+  mode?: string;
+  candidateId?: string;
+  libraryId?: string;
 }
 
 interface DetailParams {
@@ -40,6 +43,9 @@ struct ResultPage {
   @State source: string = 'MOCK';
   @State baseUrl: string = DEFAULT_BOARD_URL;
   @State demo: string = '';
+  @State queryMode: string = '';
+  @State queryCandidateId: string = '';
+  @State queryLibraryId: string = '';
   @State result: MatchResult = {
     piece_id: 'P03',
     generated_at: '',
@@ -68,6 +74,15 @@ struct ResultPage {
       }
       if (params.demo !== undefined && params.demo.length > 0) {
         this.demo = params.demo;
+      }
+      if (params.mode !== undefined) {
+        this.queryMode = params.mode;
+      }
+      if (params.candidateId !== undefined) {
+        this.queryCandidateId = params.candidateId;
+      }
+      if (params.libraryId !== undefined) {
+        this.queryLibraryId = params.libraryId;
       }
     }
     this.isWide = this.computeWide();
@@ -173,7 +188,8 @@ struct ResultPage {
     this.selectedId = '';
     if (this.source === 'BOARD') {
       try {
-        const r: MatchResult = await MatchApi.match(this.baseUrl, this.pieceId, 3);
+        const r: MatchResult = await MatchApi.match(this.baseUrl, this.pieceId, 3,
+          this.queryMode, this.queryLibraryId, this.queryCandidateId);
         this.result = r;
         // 板端把「贴得多好」和「方向是否唯一」分开返回了：
         // score 是折半后的综合分（用于排序/门禁），score_raw 才是匹配强度。

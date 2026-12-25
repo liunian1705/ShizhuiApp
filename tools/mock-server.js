@@ -30,7 +30,29 @@ const WEB_DIR = path.join(__dirname, 'web');
 const VENDOR_DIR = path.join(WEB_DIR, 'vendor');
 const MODELS_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'models');
 const AUDIO_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'audio');
-const PYTHON = process.env.PYTHON || 'python';
+const LIB_DIR = path.join(__dirname, 'mock-libraries');
+const LIB_FILE = path.join(LIB_DIR, 'libraries.json');
+const PAIR_DIR = path.join(MODELS_DIR, 'pairs');
+const DYN_DIR = path.join(REPORT_DIR, 'cache', 'dyn');
+function detectPython() {
+  if (process.env.PYTHON) return process.env.PYTHON;
+  const dirs = [process.env.LOCALAPPDATA || '', process.env.APPDATA || ''];
+  for (let i = 0; i < dirs.length; i++) {
+    if (!dirs[i]) continue;
+    const p = path.join(dirs[i], 'dsh-desktop', 'harness', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe');
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch (e) {
+    }
+  }
+  const local = path.join(ROOT, '.venv', 'Scripts', 'python.exe');
+  try {
+    if (fs.existsSync(local)) return local;
+  } catch (e) {
+  }
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
+const PYTHON = detectPython();
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 
 function readJson(file) {
@@ -50,6 +72,331 @@ function loadCandidates(pieceId) {
     return readJson(path.join(MOCK_DIR, `candidates_${pieceId}.json`));
   } catch (e) {
     return null;
+  }
+}
+
+/** 最近一次 /match 的结果（双片互拼或库内比对可能是动态生成的） */
+function loadLatestCandidates(pieceId) {
+  try {
+    const dyn = path.join(DYN_DIR, `candidates_${pieceId}.json`);
+    if (fs.existsSync(dyn)) {
+      return readJson(dyn);
+    }
+  } catch (e) {
+  }
+  return loadCandidates(pieceId);
+}
+
+/* ======================= 用户碎片数据库（方案 B） ======================= */
+// 每个数据库有 id、名称、若干预导入碎片模型；持久化在 tools/mock-libraries/。
+// 真实板端把同样的结构放到 SQLite / 文件目录即可，App 只依赖下面这些 HTTP 接口。
+
+function seedLibraryPieces() {
+  return loadPieces().map(function (p) {
+    return {
+      piece_id: p.id,
+      name: p.name,
+      origin: 'builtin',
+      size: 0,
+      imported_at: nowIso()
+    };
+  });
+}
+
+function writeLibraries(data) {
+  fs.mkdirSync(LIB_DIR, { recursive: true });
+  fs.writeFileSync(LIB_FILE, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function readLibraries() {
+  try {
+    const data = readJson(LIB_FILE);
+    if (data && Array.isArray(data.libraries)) {
+      return data;
+    }
+  } catch (e) {
+  }
+  const seed = {
+    libraries: [
+      {
+        id: 'lib_demo',
+        name: '演示库',
+        created_at: nowIso(),
+        updated_at: nowIso(),
+        pieces: seedLibraryPieces()
+      }
+    ]
+  };
+  try {
+    writeLibraries(seed);
+  } catch (e) {
+  }
+  return seed;
+}
+
+function libraryPublic(lib) {
+  return {
+    id: lib.id,
+    name: lib.name,
+    created_at: lib.created_at,
+    updated_at: lib.updated_at,
+    piece_count: (lib.pieces || []).length,
+    pieces: lib.pieces || []
+  };
+}
+
+function findLibrary(id) {
+  const data = readLibraries();
+  return data.libraries.find(function (l) { return l.id === id; }) || null;
+}
+
+function pieceDisplayName(pieceId) {
+  const builtin = loadPieces().find(function (p) { return p.id === pieceId; });
+  if (builtin) {
+    return builtin.name;
+  }
+  const libs = readLibraries().libraries;
+  for (let i = 0; i < libs.length; i++) {
+    const hit = (libs[i].pieces || []).find(function (p) { return p.piece_id === pieceId; });
+    if (hit) {
+      return hit.name || pieceId;
+    }
+  }
+  return pieceId;
+}
+
+/** 简单 multipart 解析：返回 { fields, files: [{name, filename, data}] } */
+function parseMultipart(buf, contentType) {
+  try {
+    const m = /boundary=([^;]+)/i.exec(contentType || '');
+    if (!m) {
+      return null;
+    }
+    const boundary = m[1].trim().replace(/^"|"$/g, '');
+    const raw = buf.toString('latin1');
+    const parts = raw.split('--' + boundary);
+    const fields = {};
+    const files = [];
+    for (let i = 1; i < parts.length; i++) {
+      let part = parts[i];
+      if (part.startsWith('--')) {
+        break;
+      }
+      if (part.startsWith('\r\n')) {
+        part = part.slice(2);
+      }
+      if (part.endsWith('\r\n')) {
+        part = part.slice(0, -2);
+      }
+      const headEnd = part.indexOf('\r\n\r\n');
+      if (headEnd < 0) {
+        continue;
+      }
+      const headers = part.slice(0, headEnd);
+      const body = part.slice(headEnd + 4);
+      const nameMatch = /name="([^"]+)"/.exec(headers);
+      const fileMatch = /filename="([^"]*)"/.exec(headers);
+      if (!nameMatch) {
+        continue;
+      }
+      const bodyBuf = Buffer.from(body, 'latin1');
+      if (fileMatch) {
+        files.push({ name: nameMatch[1], filename: fileMatch[1], data: bodyBuf });
+      } else {
+        fields[nameMatch[1]] = bodyBuf.toString('utf8');
+      }
+    }
+    return { fields: fields, files: files };
+  } catch (e) {
+    return null;
+  }
+}
+
+function readBody(req, limit) {
+  return new Promise(function (resolve, reject) {
+    const chunks = [];
+    let total = 0;
+    req.on('data', function (chunk) {
+      total += chunk.length;
+      if (limit && total > limit) {
+        reject(new Error('body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', function () { resolve(Buffer.concat(chunks)); });
+    req.on('error', reject);
+  });
+}
+
+function readJsonBody(req) {
+  return readBody(req, 1024 * 1024).then(function (buf) {
+    try {
+      return JSON.parse(buf.toString('utf8') || '{}');
+    } catch (e) {
+      return {};
+    }
+  });
+}
+
+/* ======================= 匹配结果构造（单库查询 / 双片互拼 / 库内比对） ======================= */
+
+function hashNum(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function staticCandidateFor(pieceId, targetId) {
+  const data = loadCandidates(pieceId);
+  if (!data || !Array.isArray(data.candidates)) {
+    return null;
+  }
+  const hit = data.candidates.find(function (c) { return c.piece_id === targetId; });
+  return hit ? JSON.parse(JSON.stringify(hit)) : null;
+}
+
+function pairGlbFor(a, b) {
+  const names = [a + '-' + b, b + '-' + a];
+  for (let i = 0; i < names.length; i++) {
+    if (fs.existsSync(path.join(PAIR_DIR, names[i] + '.glb'))) {
+      return 'models/pairs/' + names[i] + '.glb';
+    }
+  }
+  return '';
+}
+
+function sectionImgFor(a, b) {
+  const names = [a + '-' + b, b + '-' + a];
+  for (let i = 0; i < names.length; i++) {
+    if (fs.existsSync(path.join(SECTION_DIR, names[i] + '.png'))) {
+      return '40_match/' + names[i] + '/section.png';
+    }
+  }
+  return '';
+}
+
+/** 没有预置匹配数据时，按片号对构造一组确定性的演示候选（仅演示用，非真实算法） */
+function synthCandidate(pieceId, targetId, rank) {
+  const h = hashNum(pieceId + ':' + targetId);
+  const shape = Number((0.58 + (h % 27) / 100).toFixed(2));
+  const pattern = Number((0.25 + ((h >> 4) % 40) / 100).toFixed(2));
+  const score = Number((shape * 0.70 + pattern * 0.30).toFixed(3));
+  const c = {
+    rank: rank,
+    piece_id: targetId,
+    score: score,
+    shape: shape,
+    pattern: pattern,
+    text: null,
+    rmse_mm: Number((0.28 + ((h >> 8) % 25) / 100).toFixed(2)),
+    contact_ratio: Number((0.45 + ((h >> 12) % 40) / 100).toFixed(2)),
+    section_img: sectionImgFor(pieceId, targetId)
+  };
+  const pg = pairGlbFor(pieceId, targetId);
+  if (pg) {
+    c.pair_glb = pg;
+    c.snap_anim = 'snap';
+    c.match_node = 'match_lines';
+    c.contact_node = 'contact_patch';
+  }
+  return c;
+}
+
+function buildMatchOutput(input) {
+  const pieceId = String(input.piece_id || 'P03');
+  const topk = Math.max(1, Math.min(10, Number(input.topk || 3)));
+  const mode = input.mode === 'pair' || input.mode === 'library' ? input.mode : 'single';
+  const elapsed = Math.floor(1800 + Math.random() * 2400);
+  if (mode === 'pair') {
+    const target = String(input.candidate_id || input.candidateId || '').trim();
+    if (!target) {
+      return { error: '双片互拼模式需要提供第二片的 candidate_id', code: 400 };
+    }
+    let c = staticCandidateFor(pieceId, target);
+    if (!c) {
+      const rev = staticCandidateFor(target, pieceId);
+      if (rev) {
+        c = rev;
+        c.piece_id = target;
+      }
+    }
+    if (!c) {
+      c = synthCandidate(pieceId, target, 1);
+    }
+    c.rank = 1;
+    return {
+      piece_id: pieceId,
+      mode: 'pair',
+      candidate_id: target,
+      generated_at: nowIso(),
+      elapsed_ms: elapsed,
+      candidates: [c]
+    };
+  }
+  if (mode === 'library') {
+    const libId = String(input.library_id || input.libraryId || '').trim();
+    const lib = findLibrary(libId);
+    if (!lib) {
+      return { error: '数据库不存在：' + (libId || '(未选择)'), code: 404 };
+    }
+    const members = (lib.pieces || []).filter(function (p) { return p.piece_id !== pieceId; });
+    if (members.length === 0) {
+      return { error: '数据库「' + lib.name + '」里还没有其他可用碎片，请先导入模型', code: 400 };
+    }
+    const list = members.map(function (p) {
+      let c = staticCandidateFor(pieceId, p.piece_id);
+      if (!c) {
+        const rev = staticCandidateFor(p.piece_id, pieceId);
+        if (rev) {
+          c = rev;
+          c.piece_id = p.piece_id;
+        }
+      }
+      if (!c) {
+        c = synthCandidate(pieceId, p.piece_id, 0);
+      }
+      c.piece_id = p.piece_id;
+      return c;
+    });
+    list.sort(function (a, b) { return b.score - a.score; });
+    const top = list.slice(0, topk);
+    top.forEach(function (c, i) { c.rank = i + 1; });
+    return {
+      piece_id: pieceId,
+      mode: 'library',
+      library_id: lib.id,
+      library_name: lib.name,
+      generated_at: nowIso(),
+      elapsed_ms: elapsed,
+      candidates: top
+    };
+  }
+  const data = loadCandidates(pieceId);
+  if (!data) {
+    return { error: 'no mock data for ' + pieceId, code: 404 };
+  }
+  const out = JSON.parse(JSON.stringify(data));
+  out.mode = 'single';
+  out.elapsed_ms = elapsed;
+  out.generated_at = nowIso();
+  return out;
+}
+
+function rememberCandidates(out) {
+  try {
+    fs.mkdirSync(DYN_DIR, { recursive: true });
+    fs.writeFileSync(path.join(DYN_DIR, `candidates_${out.piece_id}.json`), JSON.stringify(out, null, 2), 'utf8');
+    // 匹配结果变了，旧的缓存 PDF 作废
+    const cached = path.join(REPORT_DIR, 'cache', `${out.piece_id}.pdf`);
+    if (fs.existsSync(cached)) {
+      fs.unlinkSync(cached);
+    }
+  } catch (e) {
   }
 }
 
@@ -96,6 +443,7 @@ function emptySteps() {
 function emptyLive() {
   return {
     id: '',
+    job_key: '',
     piece_id: '',
     piece_name: '',
     started_at: '',
@@ -105,7 +453,11 @@ function emptyLive() {
     steps: emptySteps(),
     meta: null,
     candidates: [],
-    elapsed_ms: 0
+    elapsed_ms: 0,
+    mode: '',
+    library_id: '',
+    library_name: '',
+    pair: []
   };
 }
 
@@ -125,12 +477,25 @@ function ensureLive(pieceId) {
   }
 }
 
+/** 同一个 X-Job-Id 的多步/多片请求归入同一场实时任务 */
+function touchLive(req, pieceId) {
+  const job = String((req.headers && req.headers['x-job-id']) || '').trim();
+  if (job) {
+    if (!live.id || live.job_key !== job) {
+      beginLive();
+      live.job_key = job;
+    }
+  } else if (!live.id) {
+    beginLive();
+  }
+  if (pieceId) {
+    setLivePiece(pieceId);
+  }
+}
+
 function setLivePiece(pieceId) {
   live.piece_id = String(pieceId);
-  const found = loadPieces().find(function (p) { return p.id === live.piece_id; });
-  if (found) {
-    live.piece_name = found.name;
-  }
+  live.piece_name = pieceDisplayName(live.piece_id);
 }
 
 function setLiveStep(name, status, data) {
@@ -338,13 +703,13 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
-function serveReportPdf(res, pieceId, fresh) {
+function serveReportPdf(req, res, pieceId, fresh) {
   const piece = String(pieceId || '').trim();
   if (!/^[A-Za-z0-9_-]{1,32}$/.test(piece)) {
     sendJson(res, 400, { error: 'bad piece id' });
     return;
   }
-  ensureLive(piece);
+  touchLive(req, piece);
   setLiveStep('report', 'run', null);
   broadcastLive();
   const cacheDir = path.join(REPORT_DIR, 'cache');
@@ -352,15 +717,61 @@ function serveReportPdf(res, pieceId, fresh) {
   const out = path.join(cacheDir, piece + '.pdf');
   const sample = path.join(REPORT_DIR, piece + '.pdf');
   const meta = path.join(REPORT_DIR, piece + '.meta.json');
+  const dynFile = path.join(DYN_DIR, `candidates_${piece}.json`);
+  const hasDyn = fs.existsSync(dynFile);
 
   let file = '';
-  if (!fresh && fs.existsSync(sample)) {
+  if (!fresh && !hasDyn && fs.existsSync(sample)) {
     file = sample;                       // 预生成样例优先，现场演示更快
   } else if (!fresh && fs.existsSync(out)) {
     file = out;
   }
   if (!file) {
-    const args = [REPORT_PY, '--piece', piece, '--out', out, '--data-dir', MOCK_DIR];
+    let dataDir = MOCK_DIR;
+    let args = [];
+    if (hasDyn) {
+      // 动态匹配结果：临时组装一个 data-dir 给报告生成器
+      const dd = path.join(DYN_DIR, 'data_' + piece);
+      fs.mkdirSync(dd, { recursive: true });
+      fs.copyFileSync(dynFile, path.join(dd, `candidates_${piece}.json`));
+      // 合并片名：内置 pieces.json + 当前数据库成员 + 本次两片/候选涉及的片号
+      const merged = { pieces: [] };
+      const seen = {};
+      function addPiece(pid, name) {
+        const key = String(pid || '').toUpperCase();
+        if (!key || seen[key]) {
+          return;
+        }
+        seen[key] = true;
+        merged.pieces.push({ id: key, name: name || pieceDisplayName(key), candidates: 3 });
+      }
+      try {
+        const pj = path.join(MOCK_DIR, 'pieces.json');
+        if (fs.existsSync(pj)) {
+          const basePieces = JSON.parse(fs.readFileSync(pj, 'utf8')).pieces || [];
+          basePieces.forEach(function (p) { addPiece(p.id, p.name); });
+        }
+      } catch (e) {
+      }
+      addPiece(piece, pieceDisplayName(piece));
+      try {
+        const dynOut = JSON.parse(fs.readFileSync(dynFile, 'utf8'));
+        (dynOut.candidates || []).forEach(function (c) { addPiece(c.piece_id, pieceDisplayName(c.piece_id)); });
+      } catch (e) {
+      }
+      try {
+        const lib = live && live.library_id ? findLibrary(live.library_id) : null;
+        if (lib && lib.pieces) {
+          lib.pieces.forEach(function (p) { addPiece(p.piece_id, p.name); });
+        }
+      } catch (e) {
+      }
+      fs.writeFileSync(path.join(dd, 'pieces.json'), JSON.stringify(merged, null, 2), 'utf8');
+      dataDir = dd;
+      args = [REPORT_PY, '--piece', piece, '--out', out, '--data-dir', dataDir, '--sections', SECTION_DIR];
+    } else {
+      args = [REPORT_PY, '--piece', piece, '--out', out, '--data-dir', dataDir];
+    }
     if (fs.existsSync(meta)) {
       args.push('--meta', meta);
     }
@@ -457,7 +868,7 @@ const server = http.createServer(function (req, res) {
   console.log(new Date().toLocaleTimeString(), req.method, p);
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Job-Id' });
     res.end();
     return;
   }
@@ -534,6 +945,169 @@ const server = http.createServer(function (req, res) {
     return;
   }
 
+  /* ---------- 用户碎片数据库（方案 B） ---------- */
+  if (req.method === 'GET' && p === '/libraries') {
+    const data = readLibraries();
+    sendJson(res, 200, { libraries: data.libraries.map(libraryPublic) });
+    return;
+  }
+  if (req.method === 'POST' && p === '/libraries') {
+    readJsonBody(req).then(function (input) {
+      const name = String(input.name || '').trim();
+      if (!name) {
+        sendJson(res, 400, { error: '数据库名称不能为空' });
+        return;
+      }
+      if (name.length > 40) {
+        sendJson(res, 400, { error: '数据库名称不能超过 40 个字' });
+        return;
+      }
+      const data = readLibraries();
+      if (data.libraries.some(function (l) { return l.name === name; })) {
+        sendJson(res, 409, { error: '同名数据库已存在' });
+        return;
+      }
+      const lib = {
+        id: 'lib_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        name: name,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+        pieces: []
+      };
+      data.libraries.unshift(lib);
+      writeLibraries(data);
+      sendJson(res, 200, libraryPublic(lib));
+    }).catch(function () {
+      sendJson(res, 400, { error: '请求解析失败' });
+    });
+    return;
+  }
+  const libMatch = /^\/libraries\/([A-Za-z0-9_-]{1,40})(?:\/(rename|pieces)(?:\/([A-Za-z0-9_-]{1,32}))?)?$/.exec(p);
+  if (libMatch) {
+    const libId = libMatch[1];
+    const sub = libMatch[2] || '';
+    const pieceIdInPath = libMatch[3] || '';
+    const data = readLibraries();
+    const lib = data.libraries.find(function (l) { return l.id === libId; });
+    if (!lib) {
+      sendJson(res, 404, { error: '数据库不存在' });
+      return;
+    }
+    if (req.method === 'DELETE' && !sub) {
+      data.libraries = data.libraries.filter(function (l) { return l.id !== libId; });
+      writeLibraries(data);
+      try {
+        fs.rmSync(path.join(LIB_DIR, libId), { recursive: true, force: true });
+      } catch (e) {
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (req.method === 'POST' && sub === 'rename') {
+      readJsonBody(req).then(function (input) {
+        const name = String(input.name || '').trim();
+        if (!name) {
+          sendJson(res, 400, { error: '数据库名称不能为空' });
+          return;
+        }
+        if (data.libraries.some(function (l) { return l.name === name && l.id !== libId; })) {
+          sendJson(res, 409, { error: '同名数据库已存在' });
+          return;
+        }
+        lib.name = name;
+        lib.updated_at = nowIso();
+        writeLibraries(data);
+        sendJson(res, 200, libraryPublic(lib));
+      });
+      return;
+    }
+    if (req.method === 'POST' && sub === 'pieces' && !pieceIdInPath) {
+      readBody(req, 100 * 1024 * 1024 + 1024 * 1024).then(function (buf) {
+        const mp = parseMultipart(buf, req.headers['content-type']);
+        if (!mp) {
+          sendJson(res, 400, { error: 'multipart 解析失败' });
+          return;
+        }
+        const file = mp.files.find(function (f) { return f.name === 'model' || /\.glb$/i.test(f.filename || ''); });
+        if (!file) {
+          sendJson(res, 400, { error: '缺少模型文件 model（.glb）' });
+          return;
+        }
+        let meta = {};
+        try {
+          const metaText = mp.fields['meta'] || mp.fields['meta.json'] || '{}';
+          meta = JSON.parse(metaText);
+        } catch (e) {
+          meta = {};
+        }
+        let pieceId = String(meta.piece_id || meta.pieceId || (file.filename || '').replace(/\.glb$/i, '')).trim();
+        pieceId = pieceId.toUpperCase();
+        if (!/^[A-Za-z0-9_-]{1,32}$/.test(pieceId)) {
+          sendJson(res, 400, { error: '碎片片号不合法（只允许字母、数字、_、-）' });
+          return;
+        }
+        const dir = path.join(LIB_DIR, libId);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, pieceId + '.glb'), file.data);
+        const entry = {
+          piece_id: pieceId,
+          name: String(meta.name || pieceId),
+          origin: 'uploaded',
+          size: file.data.length,
+          imported_at: nowIso()
+        };
+        const idx = lib.pieces.findIndex(function (p) { return p.piece_id === pieceId; });
+        if (idx >= 0) {
+          lib.pieces[idx] = entry;
+        } else {
+          lib.pieces.push(entry);
+        }
+        lib.updated_at = nowIso();
+        writeLibraries(data);
+        sendJson(res, 200, { ok: true, piece: entry, library: libraryPublic(lib) });
+      }).catch(function () {
+        sendJson(res, 400, { error: '模型上传失败或文件过大' });
+      });
+      return;
+    }
+    if (req.method === 'DELETE' && sub === 'pieces' && pieceIdInPath) {
+      const idx = lib.pieces.findIndex(function (p) { return p.piece_id === pieceIdInPath; });
+      if (idx < 0) {
+        sendJson(res, 404, { error: '碎片不在该数据库中' });
+        return;
+      }
+      lib.pieces.splice(idx, 1);
+      lib.updated_at = nowIso();
+      writeLibraries(data);
+      try {
+        fs.unlinkSync(path.join(LIB_DIR, libId, pieceIdInPath + '.glb'));
+      } catch (e) {
+      }
+      sendJson(res, 200, { ok: true, library: libraryPublic(lib) });
+      return;
+    }
+  }
+  if (req.method === 'GET' && p.startsWith('/library-models/')) {
+    const parts = p.split('/').filter(Boolean);
+    if (parts.length === 3) {
+      const libId = parts[1];
+      const fname = parts[2];
+      const pieceId = fname.replace(/\.glb$/i, '');
+      const lib = findLibrary(libId);
+      const piece = lib && (lib.pieces || []).find(function (p) { return p.piece_id === pieceId; });
+      if (piece) {
+        if (piece.origin === 'builtin') {
+          serveStatic(res, MODELS_DIR, 'piece.glb');
+        } else {
+          serveStatic(res, LIB_DIR, libId + '/' + fname);
+        }
+        return;
+      }
+    }
+    sendJson(res, 404, { error: 'model not found' });
+    return;
+  }
+
   if (req.method === 'GET' && p.startsWith('/assets/')) {
     serveSection(res, p);
     return;
@@ -543,28 +1117,32 @@ const server = http.createServer(function (req, res) {
     let body = '';
     req.on('data', function (chunk) { body += chunk; });
     req.on('end', function () {
-      let pieceId = 'P03';
+      let input = {};
       try {
-        const input = JSON.parse(body || '{}');
-        if (input.piece_id) {
-          pieceId = String(input.piece_id);
-        }
+        input = JSON.parse(body || '{}');
       } catch (e) {
+        input = {};
       }
-      const data = loadCandidates(pieceId);
-      if (!data) {
-        sendJson(res, 404, { error: 'no mock data for ' + pieceId });
+      const pieceId = String(input.piece_id || 'P03');
+      const out = buildMatchOutput(input);
+      if (out.error) {
+        sendJson(res, out.code || 400, { error: out.error });
         return;
       }
-      const out = JSON.parse(JSON.stringify(data));
-      out.elapsed_ms = Math.floor(21000 + Math.random() * 5000);
-      out.generated_at = new Date().toISOString();
-      ensureLive(pieceId);
+      rememberCandidates(out);
+      touchLive(req, pieceId);
+      live.mode = out.mode || 'single';
+      live.library_id = out.library_id || '';
+      live.library_name = out.library_name || '';
+      live.pair = out.mode === 'pair' && out.candidate_id ? [pieceId, out.candidate_id] : [];
       live.candidates = out.candidates;
       live.elapsed_ms = out.elapsed_ms;
       setLiveStep('match', 'ok', {
         elapsed_ms: out.elapsed_ms,
         generated_at: out.generated_at,
+        mode: live.mode,
+        library_id: live.library_id,
+        library_name: live.library_name,
         candidates: out.candidates
       });
       recordHistory();
@@ -581,7 +1159,11 @@ const server = http.createServer(function (req, res) {
     req.on('data', function (chunk) { requestBytes += chunk.length; });
     req.on('end', function () {
       const result = { pass: true, reason: '', suggestion: '', n_frames: 38 };
-      beginLive();
+      if (String(req.headers['x-job-id'] || '').trim()) {
+        touchLive(req);
+      } else {
+        beginLive();
+      }
       setLiveStep('quality', 'ok', {
         pass: result.pass,
         reason: result.reason,
@@ -605,7 +1187,7 @@ const server = http.createServer(function (req, res) {
         const m = /"piece_id"\s*:\s*"([^"]+)"/.exec(buf.toString('latin1'));
         pieceId = m ? m[1] : 'P03';
       }
-      ensureLive(pieceId);
+      touchLive(req, pieceId);
       live.meta = meta;
       setLiveStep('upload', 'ok', {
         ok: true,
@@ -637,7 +1219,7 @@ const server = http.createServer(function (req, res) {
         boundary_points: 256,
         path: '30_fracture/' + pieceId + '_fracture.ply'
       };
-      ensureLive(pieceId);
+      touchLive(req, pieceId);
       setLiveStep('fracture', 'ok', result);
       broadcastLive();
       sendJson(res, 200, result);
@@ -646,13 +1228,14 @@ const server = http.createServer(function (req, res) {
   }
   if (req.method === 'GET' && p === '/report/pdf') {
     const piece = url.searchParams.get('piece_id') || url.searchParams.get('piece') || 'P03';
-    serveReportPdf(res, piece, url.searchParams.get('fresh') === '1');
+    serveReportPdf(req, res, piece, url.searchParams.get('fresh') === '1');
     return;
   }
   if (req.method === 'GET' && p === '/report') {
-    const pieceId = url.searchParams.get('piece_id') || 'P03';    const data = loadCandidates(pieceId);
+    const pieceId = url.searchParams.get('piece_id') || 'P03';
+    const data = loadLatestCandidates(pieceId);
     const top = data && data.candidates && data.candidates[0] ? data.candidates[0] : null;
-    ensureLive(pieceId);
+    touchLive(req, pieceId);
     setLiveStep('report', 'ok', {
       piece_id: pieceId,
       summary: top

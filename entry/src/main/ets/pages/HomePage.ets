@@ -20,6 +20,10 @@ interface ResultParams {
   demo: string;
 }
 
+interface LibraryParams {
+  baseUrl: string;
+}
+
 @Entry
 @Component
 struct HomePage {
@@ -394,11 +398,11 @@ struct HomePage {
 
   @Builder
   actionCard() {
-    Row({ space: 10 }) {
+    Row({ space: 8 }) {
       Button('开始采集')
         .layoutWeight(1)
         .height(42)
-        .fontSize(14)
+        .fontSize(13)
         .backgroundColor('#4C8DFF')
         .fontColor('#FFFFFF')
         .onClick(() => {
@@ -407,11 +411,21 @@ struct HomePage {
       Button('板端任务流')
         .layoutWeight(1)
         .height(42)
-        .fontSize(14)
+        .fontSize(13)
         .backgroundColor('#FFFFFF')
         .fontColor('#2C62C4')
         .onClick(() => {
           router.pushUrl({ url: 'pages/JobPage' });
+        })
+      Button('我的数据库')
+        .layoutWeight(1)
+        .height(42)
+        .fontSize(13)
+        .backgroundColor('#FFFFFF')
+        .fontColor('#2E9E6B')
+        .onClick(() => {
+          const params: LibraryParams = { baseUrl: normalizeBoardUrl(this.boardUrl) };
+          router.pushUrl({ url: 'pages/LibraryPage', params: params });
         })
     }
     .width('100%')
