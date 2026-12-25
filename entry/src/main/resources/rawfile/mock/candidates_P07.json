@@ -7,12 +7,16 @@
       "rank": 1,
       "piece_id": "P03",
       "score": 0.871,
-      "shape": 0.90,
+      "shape": 0.9,
       "pattern": 0.78,
       "text": null,
       "rmse_mm": 0.31,
       "contact_ratio": 0.84,
-      "section_img": "40_match/P07-P03/section.png"
+      "section_img": "40_match/P07-P03/section.png",
+      "pair_glb": "models/pairs/P07-P03.glb",
+      "snap_anim": "snap",
+      "match_node": "match_lines",
+      "contact_node": "contact_patch"
     },
     {
       "rank": 2,
@@ -21,20 +25,29 @@
       "shape": 0.71,
       "pattern": 0.42,
       "text": null,
-      "rmse_mm": 0.40,
+      "rmse_mm": 0.4,
       "contact_ratio": 0.63,
-      "section_img": "40_match/P07-P11/section.png"
+      "section_img": "40_match/P07-P11/section.png",
+      "pair_glb": "models/pairs/P07-P11.glb",
+      "snap_anim": "snap",
+      "match_node": "match_lines",
+      "contact_node": "contact_patch"
     },
     {
       "rank": 3,
       "piece_id": "P02",
       "score": 0.394,
       "shape": 0.58,
-      "pattern": 0.20,
+      "pattern": 0.2,
       "text": null,
       "rmse_mm": 0.46,
       "contact_ratio": 0.38,
-      "section_img": "40_match/P07-P02/section.png"
+      "section_img": "40_match/P07-P02/section.png",
+      "pair_glb": "models/pairs/P07-P02.glb",
+      "snap_anim": "snap",
+      "match_node": "match_lines",
+      "contact_node": "contact_patch"
     }
-  ]
+  ],
+  "model_notice": "演示拼合模型为合成数据，不代表真实配准精度"
 }

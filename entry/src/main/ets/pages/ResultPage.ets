@@ -15,6 +15,7 @@ import {
   formatSub
 } from '../model/Candidate';
 import { ScoreBar } from '../components/ScoreBar';
+import { PairViewer } from '../components/PairViewer';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
 
 interface ResultParams {
@@ -34,11 +35,6 @@ interface DetailParams {
 @Entry
 @Component
 struct ResultPage {
-  private scene: SceneOptions = {
-    scene: $rawfile('models/piece.glb'),
-    modelType: ModelType.SURFACE
-  };
-
   @State pieceId: string = 'P03';
   @State source: string = 'MOCK';
   @State baseUrl: string = DEFAULT_BOARD_URL;
@@ -52,6 +48,10 @@ struct ResultPage {
   @State loading: boolean = true;
   @State hint: string = '';
   @State isWide: boolean = false;
+  /** 当前在 3D 视图里预览的候选（点击卡片切换） */
+  @State selectedId: string = '';
+  /** 递增触发重播吸附动画 */
+  @State replayTick: number = 0;
 
   aboutToAppear(): void {
     const params: ResultParams = router.getParams() as ResultParams;
@@ -107,9 +107,69 @@ struct ResultPage {
     return this.result.candidates.length > 0 && this.result.candidates[0].ambiguous === true;
   }
 
+  private selected(): CandidateItem | undefined {
+    for (let i = 0; i < this.result.candidates.length; i++) {
+      if (this.result.candidates[i].piece_id === this.selectedId) {
+        return this.result.candidates[i];
+      }
+    }
+    return undefined;
+  }
+
+  private pairAsset(): string {
+    const c: CandidateItem | undefined = this.selected();
+    if (c === undefined || c.pair_glb === undefined) {
+      return '';
+    }
+    return c.pair_glb;
+  }
+
+  private snapAnim(): string {
+    const c: CandidateItem | undefined = this.selected();
+    if (c === undefined || c.snap_anim === undefined) {
+      return 'snap';
+    }
+    return c.snap_anim;
+  }
+
+  private matchNodeName(): string {
+    const c: CandidateItem | undefined = this.selected();
+    if (c === undefined || c.match_node === undefined) {
+      return 'match_lines';
+    }
+    return c.match_node;
+  }
+
+  private contactNodeName(): string {
+    const c: CandidateItem | undefined = this.selected();
+    if (c === undefined || c.contact_node === undefined) {
+      return 'contact_patch';
+    }
+    return c.contact_node;
+  }
+
+  /** 结果加载后默认预览排名第一的候选 */
+  private autoSelect(): void {
+    if (this.result.candidates.length > 0) {
+      this.selectedId = this.result.candidates[0].piece_id;
+    } else {
+      this.selectedId = '';
+    }
+  }
+
+  /** 点候选卡片：切到该候选的拼合预览；再点同一张卡片重播吸附动画 */
+  private selectCandidate(item: CandidateItem): void {
+    if (this.selectedId === item.piece_id) {
+      this.replayTick++;
+      return;
+    }
+    this.selectedId = item.piece_id;
+  }
+
   private async load(): Promise<void> {
     this.loading = true;
     this.hint = '';
+    this.selectedId = '';
     if (this.source === 'BOARD') {
       try {
         const r: MatchResult = await MatchApi.match(this.baseUrl, this.pieceId, 3);
@@ -132,10 +192,12 @@ struct ResultPage {
         this.loadMock();
         this.hint = `板端未连接（${(e as Error).message}），已切换到演示数据`;
       }
+      this.autoSelect();
       this.loading = false;
       return;
     }
     this.loadMock();
+    this.autoSelect();
     this.loading = false;
   }
 
@@ -289,17 +351,16 @@ struct ResultPage {
 
   @Builder
   viewer3d() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Component3D(this.scene)
+    Stack() {
+      PairViewer({
+        asset: this.pairAsset(),
+        snapAnim: this.snapAnim(),
+        matchNodeName: this.matchNodeName(),
+        contactNodeName: this.contactNodeName(),
+        replayTick: this.replayTick
+      })
         .width('100%')
         .height('100%')
-      Text('拖动旋转 · 双指缩放')
-        .fontSize(11)
-        .fontColor('#FFFFFF')
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-        .borderRadius(10)
-        .backgroundColor('#66000000')
-        .margin({ bottom: 8 })
     }
     .width('100%')
     .height('34%')
@@ -311,17 +372,16 @@ struct ResultPage {
 
   @Builder
   viewer3dWide() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Component3D(this.scene)
+    Stack() {
+      PairViewer({
+        asset: this.pairAsset(),
+        snapAnim: this.snapAnim(),
+        matchNodeName: this.matchNodeName(),
+        contactNodeName: this.contactNodeName(),
+        replayTick: this.replayTick
+      })
         .width('100%')
         .height('100%')
-      Text('拖动旋转 · 双指缩放')
-        .fontSize(11)
-        .fontColor('#FFFFFF')
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-        .borderRadius(10)
-        .backgroundColor('#66000000')
-        .margin({ bottom: 8 })
     }
     .layoutWeight(3)
     .height('100%')
@@ -390,9 +450,13 @@ struct ResultPage {
           .padding(12)
           .borderRadius(12)
           .alignItems(HorizontalAlign.Start)
-          .backgroundColor('#FFFFFF')
+          .backgroundColor(item.piece_id === this.selectedId ? '#F0F6FF' : '#FFFFFF')
+          .border({
+            width: item.piece_id === this.selectedId ? 1.5 : 0,
+            color: '#4C8DFF'
+          })
           .onClick(() => {
-            this.openDetail(item);
+            this.selectCandidate(item);
           })
         }
       }, (item: CandidateItem) => item.piece_id)
@@ -443,6 +507,10 @@ struct ResultPage {
       Text('查看详情')
         .fontSize(11)
         .fontColor('#4C8DFF')
+        .padding({ left: 8, right: 2, top: 4, bottom: 4 })
+        .onClick(() => {
+          this.openDetail(item);
+        })
     }
     .width('100%')
     .margin({ top: 8 })

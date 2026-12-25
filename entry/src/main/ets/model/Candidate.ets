@@ -22,6 +22,14 @@ export interface CandidateItem {
   boundary_contact?: number;
   /** 是否通过四条判据（板端扩展字段） */
   accepted?: boolean;
+  /** 两片拼合 GLB 资产（rawfile 相对路径，可选；缺失时 3D 视图退回静态单片） */
+  pair_glb?: string;
+  /** GLB 内置吸附动画名，默认 snap */
+  snap_anim?: string;
+  /** 匹配线节点名，默认 match_lines */
+  match_node?: string;
+  /** 接触带节点名，默认 contact_patch */
+  contact_node?: string;
 }
 
 export interface MatchResult {
