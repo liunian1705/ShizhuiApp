@@ -12,6 +12,7 @@ import { camera } from '@kit.CameraKit';
 import { media } from '@kit.MediaKit';
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 interface QcStat {
   pass: boolean;
@@ -47,7 +48,7 @@ struct CapturePage {
   private cameraInput: camera.CameraInput | undefined = undefined;
   private previewOutput: camera.PreviewOutput | undefined = undefined;
   private videoOutput: camera.VideoOutput | undefined = undefined;
-  private session: camera.CaptureSession | undefined = undefined;
+  private session: camera.VideoSession | undefined = undefined;
   private recorder: media.AVRecorder | undefined = undefined;
   private recordFile: fs.File | undefined = undefined;
   private timer: number = -1;
@@ -60,6 +61,7 @@ struct CapturePage {
   @State reference: string = 'A4';         // A4 | CARD | COIN
   @State chordMm: string = '78.4';
   @State surfaceId: string = '';
+  @State previewAspect: number = 3 / 4;    // 预览框宽高比（宽/高），按相机实际输出比例设置，避免拉伸
   @State cameraReady: boolean = false;
   @State cameraMsg: string = '正在打开相机…';
   @State recording: boolean = false;
@@ -75,6 +77,7 @@ struct CapturePage {
 
   private videoPath: string = '';
   private cardPath: string = '';
+  private frameError: string = '';
 
   aboutToDisappear(): void {
     this.stopTimer();
@@ -101,21 +104,59 @@ struct CapturePage {
   }
 
   private pickProfile(list: camera.Profile[]): camera.Profile {
+    let best: camera.Profile | undefined = undefined;
+    let fallback: camera.Profile | undefined = undefined;
     for (let i = 0; i < list.length; i++) {
-      if (list[i].size.width === 1920 && list[i].size.height === 1080) {
-        return list[i];
+      const p: camera.Profile = list[i];
+      const ratio: number = p.size.width / p.size.height;
+      if (Math.abs(ratio - 4 / 3) < 0.06 && p.size.width <= 1920) {
+        if (best === undefined || p.size.width > best.size.width) {
+          best = p;
+        }
       }
+      if (p.size.width === 1920 && p.size.height === 1080) {
+        fallback = p;
+      }
+    }
+    if (best !== undefined) {
+      return best;
+    }
+    if (fallback !== undefined) {
+      return fallback;
     }
     return list[0];
   }
 
   private pickVideoProfile(list: camera.VideoProfile[]): camera.VideoProfile {
+    let best: camera.VideoProfile | undefined = undefined;
+    let fallback: camera.VideoProfile | undefined = undefined;
     for (let i = 0; i < list.length; i++) {
-      if (list[i].size.width === 1920 && list[i].size.height === 1080 && list[i].frameRateRange.max >= 30) {
-        return list[i];
+      const p: camera.VideoProfile = list[i];
+      const ratio: number = p.size.width / p.size.height;
+      if (Math.abs(ratio - 4 / 3) < 0.06 && p.size.width <= 1920 &&
+        p.frameRateRange.min <= 30 && p.frameRateRange.max >= 30) {
+        if (best === undefined || p.size.width > best.size.width) {
+          best = p;
+        }
+      }
+      if (p.size.width === 1920 && p.size.height === 1080 && p.frameRateRange.max >= 30) {
+        fallback = p;
       }
     }
+    if (best !== undefined) {
+      return best;
+    }
+    if (fallback !== undefined) {
+      return fallback;
+    }
     return list[0];
+  }
+
+  private pickFrameRate(p: camera.VideoProfile): number {
+    if (p.frameRateRange.min <= 30 && p.frameRateRange.max >= 30) {
+      return 30;
+    }
+    return p.frameRateRange.max;
   }
 
   private async initCamera(): Promise<void> {
@@ -151,9 +192,10 @@ struct CapturePage {
       await input.open();
       const capability: camera.CameraOutputCapability =
         manager.getSupportedOutputCapability(device, camera.SceneMode.NORMAL_VIDEO);
+      const previewProfile: camera.Profile = this.pickProfile(capability.previewProfiles);
       const preview: camera.PreviewOutput =
-        manager.createPreviewOutput(this.pickProfile(capability.previewProfiles), this.surfaceId);
-      const session: camera.CaptureSession = manager.createCaptureSession();
+        manager.createPreviewOutput(previewProfile, this.surfaceId);
+      const session: camera.VideoSession = manager.createSession(camera.SceneMode.NORMAL_VIDEO);
       session.beginConfig();
       session.addInput(input);
       session.addOutput(preview);
@@ -168,6 +210,8 @@ struct CapturePage {
       this.previewOutput = preview;
       this.session = session;
       this.videoProfile = this.pickVideoProfile(capability.videoProfiles);
+      this.previewAspect = Math.min(previewProfile.size.width, previewProfile.size.height) /
+        Math.max(previewProfile.size.width, previewProfile.size.height);
       this.cameraReady = true;
       this.cameraMsg = '';
     } catch (e) {
@@ -201,6 +245,9 @@ struct CapturePage {
       const path: string = ctx.cacheDir + '/capture_' + this.pieceId + '_' + Date.now().toString() + '.mp4';
       const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
       const recorder: media.AVRecorder = await media.createAVRecorder();
+      recorder.on('error', (err: BusinessError) => {
+        this.cameraMsg = '录制出错：' + err.message;
+      });
       const profile: media.AVRecorderProfile = {
         audioBitrate: 96000,
         audioChannels: 1,
@@ -211,7 +258,7 @@ struct CapturePage {
         videoCodec: media.CodecMimeType.VIDEO_AVC,
         videoFrameWidth: videoProfile.size.width,
         videoFrameHeight: videoProfile.size.height,
-        videoFrameRate: videoProfile.frameRateRange.max
+        videoFrameRate: this.pickFrameRate(videoProfile)
       };
       const config: media.AVRecorderConfig = {
         audioSourceType: media.AudioSourceType.AUDIO_SOURCE_TYPE_MIC,
@@ -229,6 +276,7 @@ struct CapturePage {
       session.addOutput(output);
       await session.commitConfig();
       await session.start();
+      await output.start();
       await recorder.start();
 
       this.recorder = recorder;
@@ -270,6 +318,14 @@ struct CapturePage {
         await recorder.stop();
       } catch (e) {
       }
+    }
+    if (output !== undefined) {
+      try {
+        await output.stop();
+      } catch (e) {
+      }
+    }
+    if (recorder !== undefined) {
       try {
         await recorder.release();
       } catch (e) {
@@ -300,24 +356,70 @@ struct CapturePage {
       }
     }
     this.hasVideo = true;
+    this.frameError = '';
+    if (durationSec >= 1.2) {
+      let size: number = 0;
+      try {
+        size = fs.statSync(this.videoPath).size;
+      } catch (e) {
+        size = 0;
+      }
+      if (size > 0 && size < durationSec * 30000) {
+        this.qcState = 'fail';
+        this.qcFrames = 0;
+        this.qcMedian = 0;
+        this.qcWorst = 0;
+        this.qcOver = 0;
+        this.qcUnder = 0;
+        this.qcMsg = '录制文件里只有声音没有画面，请重试';
+        return;
+      }
+    }
     await this.runQc(durationSec);
   }
 
-  private metrics(buffer: ArrayBuffer, w: number, h: number): SharpMetrics {
+  private metrics(buffer: ArrayBuffer, w: number, h: number, stride: number,
+                  fmt: image.PixelMapFormat): SharpMetrics {
     const data = new Uint8Array(buffer);
     const gray = new Uint8Array(w * h);
     let over: number = 0;
     let under: number = 0;
-    for (let i = 0; i < w * h; i++) {
-      const r: number = data[i * 4];
-      const g: number = data[i * 4 + 1];
-      const b: number = data[i * 4 + 2];
-      gray[i] = (r + g + b) / 3;
-      if (r > 250 && g > 250 && b > 250) {
-        over++;
-      }
-      if (r < 20 && g < 20 && b < 20) {
-        under++;
+    const yuv: boolean = fmt === image.PixelMapFormat.NV12 || fmt === image.PixelMapFormat.NV21;
+    let bpp: number = 4;
+    if (fmt === image.PixelMapFormat.RGB_565) {
+      bpp = 2;
+    } else if (fmt === image.PixelMapFormat.RGB_888) {
+      bpp = 3;
+    }
+    for (let y = 0; y < h; y++) {
+      const row: number = y * stride;
+      for (let x = 0; x < w; x++) {
+        let r: number = 0;
+        let g: number = 0;
+        let b: number = 0;
+        if (yuv) {
+          const v: number = data[row + x];
+          r = v;
+          g = v;
+          b = v;
+        } else if (bpp === 2) {
+          const v: number = data[row + x * 2] | (data[row + x * 2 + 1] << 8);
+          r = ((v >> 11) & 31) * 255 / 31;
+          g = ((v >> 5) & 63) * 255 / 63;
+          b = (v & 31) * 255 / 31;
+        } else {
+          const i: number = row + x * bpp;
+          r = data[i];
+          g = data[i + 1];
+          b = data[i + 2];
+        }
+        gray[y * w + x] = Math.floor((r + g + b) / 3);
+        if (r > 250 && g > 250 && b > 250) {
+          over++;
+        }
+        if (r < 20 && g < 20 && b < 20) {
+          under++;
+        }
       }
     }
     let sum: number = 0;
@@ -338,19 +440,27 @@ struct CapturePage {
 
   private async sampleFrame(generator: media.AVImageGenerator, timeUs: number): Promise<SharpMetrics | undefined> {
     try {
+      const vp = this.videoProfile;
+      const sw: number = 320;
+      const sh: number = vp !== undefined
+        ? Math.max(1, Math.round(sw * vp.size.height / vp.size.width))
+        : 240;
       const pm: image.PixelMap = await generator.fetchFrameByTime(
         timeUs,
         media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC,
-        { width: 320, height: 180 });
+        { width: sw, height: sh });
       const info: image.ImageInfo = await pm.getImageInfo();
       const w: number = info.size.width;
       const h: number = info.size.height;
-      const buffer = new ArrayBuffer(w * h * 4);
+      const bytes: number = pm.getPixelBytesNumber();
+      const stride: number = info.stride > 0 ? info.stride : w * 4;
+      const buffer = new ArrayBuffer(Math.max(bytes, stride * h));
       await pm.readPixelsToBuffer(buffer);
-      const m: SharpMetrics = this.metrics(buffer, w, h);
+      const m: SharpMetrics = this.metrics(buffer, w, h, stride, info.pixelFormat);
       pm.release();
       return m;
     } catch (e) {
+      this.frameError = (e as Error).message;
       return undefined;
     }
   }
@@ -387,7 +497,7 @@ struct CapturePage {
     if (stats.length === 0) {
       generator.release();
       fs.closeSync(file);
-      throw new Error('抽帧失败');
+      throw new Error('抽帧失败' + (this.frameError.length > 0 ? '：' + this.frameError : ''));
     }
 
     // 第二轮：只有可疑（最糊帧低于阈值，或中位数偏低）才在最糊点 ±1s 内补 5 帧
@@ -467,10 +577,15 @@ struct CapturePage {
       const file = fs.openSync(this.videoPath, fs.OpenMode.READ_ONLY);
       const stat = fs.statSync(file.fd);
       generator.fdSrc = { fd: file.fd, offset: 0, length: stat.size };
+      const vp = this.videoProfile;
+      const cardW: number = 1280;
+      const cardH: number = vp !== undefined
+        ? Math.max(1, Math.round(cardW * vp.size.height / vp.size.width))
+        : 960;
       const pm: image.PixelMap = await generator.fetchFrameByTime(
         200000,
         media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC,
-        { width: 1280, height: 720 });
+        { width: cardW, height: cardH });
       const packer: image.ImagePacker = image.createImagePacker();
       const data: ArrayBuffer = await packer.packing(pm, { format: 'image/jpeg', quality: 90 });
       const path: string = ctx.cacheDir + '/capture_card.jpg';
@@ -770,7 +885,7 @@ struct CapturePage {
         }
       }
       .width('100%')
-      .height(300)
+      .aspectRatio(this.previewAspect)
       .borderRadius(12)
       .clip(true)
       .backgroundColor('#E9ECF2')
