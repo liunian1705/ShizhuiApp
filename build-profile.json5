@@ -3,6 +3,8 @@
     "products": [
       {
         "name": "default",
+        // 指向签名配置名：证书材料由 DevEco「自动签名」写到本机 .sign/sign-config.json5，不入库
+        "signingConfig": "default",
         // 签名配置不入库：每位开发者在 DevEco Studio 里用「自动签名」本地生成，
         // 详见 docs/ENVIRONMENT.md「签名」一节
         "targetSdkVersion": "26.0.1",

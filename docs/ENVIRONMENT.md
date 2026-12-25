@@ -49,8 +49,10 @@
 2. 勾选 **Automatically generate signature**，登录华为账号
 3. IDE 会在本机生成证书/Profile，并写回本地配置
 
-这些材料与账号绑定，**不要提交**（`.gitignore` 已忽略 `.sign/`）。如果 IDE 自动改动了 `build-profile.json5`
-里的 `signingConfig` 字段，提交前用 `git diff` 确认，一般不建议提交个人签名配置。
+这些材料与账号绑定，**不要提交**（`.gitignore` 已忽略 `.sign/`）。仓库里的 `build-profile.json5`
+保留了 `"signingConfig": "default"` 引用，DevEco 自动签名会把证书材料写到本机 `.sign/sign-config.json5`；
+如果 Run 时报 `9568320 / error: no signature file` 且装的是 `entry-default-unsigned.hap`，先确认产品的
+`signingConfig` 字段没有被删掉，再重新勾一次自动签名并 Apply / OK。
 
 ## 3. 换电脑 / 换路径时的检查清单
 
