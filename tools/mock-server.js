@@ -10,6 +10,7 @@
  *
  * 手机 App 里填：http://<本机局域网IP>:8080
  * 电脑浏览器打开：http://localhost:8080
+ * 大屏 3D 拼合预览：http://localhost:8080/3d
  */
 'use strict';
 
@@ -24,6 +25,10 @@ const MOCK_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile',
 const SECTION_DIR = path.join(MOCK_DIR, 'sections');
 const REPORT_DIR = path.join(__dirname, 'mock-reports');
 const REPORT_PY = path.join(__dirname, 'report', 'report_pdf.py');
+const WEB_DIR = path.join(__dirname, 'web');
+const VENDOR_DIR = path.join(WEB_DIR, 'vendor');
+const MODELS_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'models');
+const AUDIO_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'audio');
 const PYTHON = process.env.PYTHON || 'python';
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 
@@ -55,7 +60,8 @@ function state() {
       name: p.name,
       candidates: data ? data.candidates : [],
       generated_at: data ? data.generated_at : '',
-      elapsed_ms: data ? data.elapsed_ms : 0
+      elapsed_ms: data ? data.elapsed_ms : 0,
+      notice: data ? (data.model_notice || '') : ''
     };
   });
   return { pieces: pieces, server_time: new Date().toISOString() };
@@ -79,7 +85,7 @@ function dashboardHtml() {
       return [
         '<tr>',
         '<td class="rank">' + c.rank + '</td>',
-        '<td><b>' + esc(p.id) + ' × ' + esc(c.piece_id) + '</b></td>',
+        '<td><b>' + esc(p.id) + ' × ' + esc(c.piece_id) + '</b> <a class="mini" href="/3d#' + encodeURIComponent(p.id + '-' + c.piece_id) + '" target="_blank">3D 预览</a></td>',
         '<td class="score">' + pct(c.score) + '</td>',
         '<td class="bars">',
         bar('形', c.shape, '#4C8DFF'),
@@ -135,8 +141,14 @@ function dashboardHtml() {
     '.bar em{width:30px;text-align:right;font-style:normal;color:#5B6270}',
     '.section{width:150px;border-radius:6px;display:block}',
     'footer{color:#B9BEC7;font-size:11px;text-align:center;margin:24px 0}',
+    '.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}',
+    '.btn3d{display:inline-block;background:#1B2B43;color:#DCEBFF;border:1px solid #35557F;border-radius:9px;padding:8px 14px;font-size:13px;text-decoration:none}',
+    '.btn3d:hover{background:#22385A}',
+    '.mini{font-size:11px;color:#4C8DFF;text-decoration:none;margin-left:6px}',
+    '.mini:hover{text-decoration:underline}',
     '</style></head><body><div class="wrap">',
-    '<h1>拾缀 · 电脑端演示数据</h1>',
+    '<div class="topbar"><h1>拾缀 · 电脑端演示数据</h1>',
+    '<a class="btn3d" href="/3d" target="_blank">大屏 3D 拼合预览 →</a></div>',
     '<div class="sub">同一份数据同时供手机 App 和本页面使用 · 每 5 秒自动刷新</div>',
     '<div class="hint">手机 App 的「板端地址」填：' + ips.map(function (u) { return '<code>' + esc(u) + '</code>'; }).join(' 或 ') + '<br>',
     '手机需与电脑在同一局域网；Windows 首次运行可能弹防火墙提示，选择「允许访问」。</div>',
@@ -230,6 +242,52 @@ function serveSection(res, urlPath) {
   res.end(buf);
 }
 
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.wav': 'audio/wav',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml'
+};
+
+function safeJoin(base, rel) {
+  const target = path.resolve(base, rel);
+  const root = path.resolve(base);
+  if (target !== root && !target.startsWith(root + path.sep)) {
+    return null;
+  }
+  return target;
+}
+
+function serveStatic(res, base, rel) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rel);
+  } catch (e) {
+    sendJson(res, 400, { error: 'bad path' });
+    return;
+  }
+  const file = safeJoin(base, decoded);
+  if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    sendJson(res, 404, { error: 'not found' });
+    return;
+  }
+  const buf = fs.readFileSync(file);
+  const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  res.writeHead(200, {
+    'Content-Type': type,
+    'Content-Length': buf.length,
+    'Cache-Control': 'no-cache',
+    'Access-Control-Allow-Origin': '*'
+  });
+  res.end(buf);
+}
+
 const server = http.createServer(function (req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
@@ -250,6 +308,26 @@ const server = http.createServer(function (req, res) {
 
   if (req.method === 'GET' && p === '/version') {
     sendJson(res, 200, { version: 'mock-1.0.0', name: 'shizhui-mock' });
+    return;
+  }
+
+  if (req.method === 'GET' && (p === '/3d' || p === '/3d.html' || p === '/viewer')) {
+    serveStatic(res, WEB_DIR, 'viewer3d.html');
+    return;
+  }
+
+  if (req.method === 'GET' && p.startsWith('/vendor/')) {
+    serveStatic(res, VENDOR_DIR, p.slice('/vendor/'.length));
+    return;
+  }
+
+  if (req.method === 'GET' && p.startsWith('/models/')) {
+    serveStatic(res, MODELS_DIR, p.slice('/models/'.length));
+    return;
+  }
+
+  if (req.method === 'GET' && p.startsWith('/audio/')) {
+    serveStatic(res, AUDIO_DIR, p.slice('/audio/'.length));
     return;
   }
 
@@ -359,6 +437,7 @@ server.listen(PORT, '0.0.0.0', function () {
   console.log('');
   console.log('拾缀 · 演示数据服务已启动');
   console.log('  电脑浏览: http://localhost:' + PORT);
+  console.log('  3D 预览: http://localhost:' + PORT + '/3d');
   lanIps().forEach(function (ip) {
     console.log('  手机 App: http://' + ip + ':' + PORT);
   });

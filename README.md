@@ -60,6 +60,7 @@ node tools/mock-server.js          # 默认 8080
 启动后终端会打印两个地址：
 
 - 电脑浏览器打开 `http://localhost:8080`（答辩时投大屏）
+- 大屏 3D 拼合预览：`http://localhost:8080/3d`（与手机端同一套 `pairs/*.glb`：支持候选切换、自动旋转、拖动/滚轮缩放、吸附动画重播、匹配线/接触带开关、剖面图、音效和全屏）
 - 手机 App 的「板端地址」填 `http://<电脑局域网IP>:8080`
 
 手机与电脑需在同一局域网；Windows 首次运行会弹防火墙提示，选「允许访问」。改完 `rawfile/mock` 下的 JSON，
@@ -102,6 +103,7 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 │           ├── rawfile/mock/sections/*.png        配准剖面示意图
 │           └── rawfile/models/piece.glb           演示用碎陶片模型
 ├── tools/mock-server.js         电脑端演示数据服务
+├── tools/web/viewer3d.html      大屏 3D 拼合预览页（three.js 已本地化到 tools/web/vendor/）
 ├── tools/report/report_pdf.py   建议书 PDF 生成器（Pillow 画 A4 八页）
 ├── tools/mock-reports/          样例 PDF、meta 与调试用 PNG
 ├── docs/                        环境搭建、Git 使用说明

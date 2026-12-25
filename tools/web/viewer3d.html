@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾缀 · 大屏 3D 拼合预览</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #10161e;
+    --panel-2: #141c26;
+    --line: #1e2a39;
+    --line-2: #26384c;
+    --text: #e6edf5;
+    --muted: #8494a8;
+    --dim: #64748b;
+    --blue: #4C8DFF;
+    --green: #34C08A;
+    --purple: #B07CF5;
+    --amber: #E8A33D;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  #app { display: flex; height: 100vh; width: 100vw; }
+
+  /* ---------- left sidebar ---------- */
+  #sidebar {
+    width: 344px;
+    flex: 0 0 344px;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .side-head { padding: 20px 20px 12px; }
+  .brand { font-size: 23px; font-weight: 700; letter-spacing: 3px; color: #fff; }
+  .brand span { font-size: 11px; font-weight: 400; letter-spacing: 4px; color: var(--dim); margin-left: 8px; }
+  .side-sub { margin-top: 5px; font-size: 12px; color: var(--muted); }
+  .side-tip { margin: 0 20px 6px; padding: 8px 10px; border: 1px solid #23384f; background: rgba(76,141,255,.07); border-radius: 9px; font-size: 11px; color: #9db8d8; }
+  .list { flex: 1 1 auto; overflow-y: auto; padding: 6px 12px 12px; min-height: 0; }
+  .list::-webkit-scrollbar { width: 8px; }
+  .list::-webkit-scrollbar-thumb { background: #223246; border-radius: 4px; }
+  .loading { padding: 24px 10px; color: var(--muted); font-size: 13px; text-align: center; }
+  .piece-group { margin-bottom: 8px; }
+  .piece-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 12px 8px 6px; font-size: 14px; font-weight: 600; color: #c6d5e6;
+  }
+  .piece-title .p-name { font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 4px; }
+  .piece-single {
+    font: inherit; font-size: 11px; font-weight: 400; color: #9db8d8; cursor: pointer;
+    background: #16202c; border: 1px solid var(--line-2); border-radius: 7px; padding: 3px 8px;
+  }
+  .piece-single:hover { border-color: var(--blue); color: #dbeaff; }
+  .cand {
+    display: block; width: 100%; text-align: left; font: inherit; color: #dbe6f2; cursor: pointer;
+    background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px 12px 11px; margin-bottom: 8px;
+    transition: border-color .15s, background .15s, box-shadow .15s;
+  }
+  .cand:hover { border-color: #33506e; background: #16202c; }
+  .cand.active { border-color: var(--blue); background: #16263c; box-shadow: 0 0 0 1px var(--blue) inset; }
+  .cand-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .cand-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cand-name .cand-sub { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .cand-score { font-size: 15px; font-weight: 700; flex: 0 0 auto; }
+  .s-high { color: #4fe3a1; }
+  .s-mid { color: #f2b45e; }
+  .s-low { color: #e68080; }
+  .cand-meta { display: flex; gap: 12px; margin-top: 4px; font-size: 11px; color: var(--dim); }
+  .bar-row { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+  .bar-label { width: 13px; font-size: 10px; color: var(--muted); flex: 0 0 auto; }
+  .bar-track { flex: 1 1 auto; height: 4px; background: #1d2a3a; border-radius: 2px; overflow: hidden; }
+  .bar-fill { height: 4px; border-radius: 2px; }
+  .bar-val { width: 30px; text-align: right; font-size: 10px; color: #8fa1b5; flex: 0 0 auto; }
+
+  .side-foot {
+    flex: 0 0 auto; padding: 10px 16px 12px; border-top: 1px solid var(--line);
+    font-size: 11px; color: var(--dim); background: #0e141b;
+  }
+  .side-foot .notice { margin-bottom: 6px; line-height: 1.45; min-height: 16px; }
+  .side-foot a { color: #8fb3ff; text-decoration: none; }
+  .side-foot a:hover { text-decoration: underline; }
+
+  /* ---------- stage ---------- */
+  #stage {
+    position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden;
+    background: radial-gradient(circle at 50% 38%, #1b2634 0%, #0e141c 58%, #080b0f 100%);
+  }
+  #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: grab; }
+  #canvas:active { cursor: grabbing; }
+
+  .hud-top {
+    position: absolute; top: 24px; left: 28px; right: 28px; pointer-events: none; z-index: 2;
+    text-shadow: 0 1px 8px rgba(0,0,0,.55);
+  }
+  .title { font-size: 28px; font-weight: 700; color: #fff; letter-spacing: .5px; }
+  .subtitle { margin-top: 6px; font-size: 13px; color: #a8bacf; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .chip {
+    font-size: 12px; color: #cfe0f3; background: rgba(16,24,34,.78);
+    border: 1px solid #243447; border-radius: 999px; padding: 3px 10px;
+  }
+
+  .hud-status {
+    position: absolute; left: 28px; bottom: 84px; z-index: 3;
+    font-size: 12px; color: #b9cde3; background: rgba(14,21,30,.86);
+    border: 1px solid #223244; border-radius: 999px; padding: 6px 12px;
+    opacity: 0; transition: opacity .25s; pointer-events: none;
+  }
+  .hud-status.show { opacity: 1; }
+  .hud-status.ok { color: #7fe3ae; border-color: #2b5a45; }
+
+  .toolbar {
+    position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px; z-index: 3;
+    background: rgba(13,20,29,.88); border: 1px solid #223244; border-radius: 14px;
+    padding: 8px; backdrop-filter: blur(8px);
+  }
+  .toolbar button {
+    font: inherit; font-size: 12px; color: #c9d8ea; cursor: pointer; white-space: nowrap;
+    background: #172231; border: 1px solid #26384c; border-radius: 9px; padding: 7px 12px;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .toolbar button:hover { background: #1d2d42; color: #eef6ff; }
+  .toolbar button.on { background: #1d3a5e; border-color: var(--blue); color: #eaf3ff; }
+
+  .hint { position: absolute; right: 24px; bottom: 31px; z-index: 3; font-size: 11px; color: #5f7187; pointer-events: none; }
+
+  .section-box {
+    position: absolute; right: 24px; bottom: 86px; width: 320px; z-index: 3;
+    display: none; background: rgba(14,21,30,.9); border: 1px solid #223244;
+    border-radius: 12px; padding: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.35);
+  }
+  .section-box.show { display: block; }
+  .section-box img { display: block; width: 100%; border-radius: 8px; background: #f5f6f8; }
+  .section-cap { margin-top: 6px; font-size: 11px; color: var(--muted); text-align: center; }
+
+  .error {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    max-width: 70%; z-index: 6; display: none;
+    background: #2a1416; border: 1px solid #6b2b30; color: #ffc9ce;
+    padding: 14px 18px; border-radius: 12px; font-size: 13px; line-height: 1.6;
+  }
+
+  @media (max-width: 1080px) {
+    #sidebar { width: 290px; flex-basis: 290px; }
+    .hint { display: none; }
+    .title { font-size: 22px; }
+    .toolbar { flex-wrap: wrap; justify-content: center; max-width: calc(100% - 32px); }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-head">
+      <div class="brand">拾缀<span>SHIZHUI</span></div>
+      <div class="side-sub">大屏 3D 拼合预览 · 与手机 App 共用同一份演示数据</div>
+    </div>
+    <div class="side-tip">点击左侧候选切换拼合模型；拖动旋转、滚轮缩放，按空格开关自动旋转。</div>
+    <div id="list" class="list"><div class="loading">加载演示数据…</div></div>
+    <div class="side-foot">
+      <div class="notice" id="notice"></div>
+      <a href="/">← 返回数据页</a>
+    </div>
+  </aside>
+
+  <main id="stage">
+    <canvas id="canvas"></canvas>
+
+    <div class="hud-top">
+      <div class="title" id="title">大屏 3D 拼合预览</div>
+      <div class="subtitle" id="subtitle">选择左侧候选开始查看</div>
+      <div class="chips" id="chips"></div>
+    </div>
+
+    <div class="hud-status" id="status"></div>
+
+    <div class="toolbar">
+      <button id="btnRotate" class="on" title="空格">自动旋转：开</button>
+      <button id="btnMatch" class="on" title="显示/隐藏匹配线与接触带">匹配线：开</button>
+      <button id="btnReplay" title="R">重播吸附</button>
+      <button id="btnSound" class="on">音效：开</button>
+      <button id="btnSection">剖面图</button>
+      <button id="btnReset">复位视角</button>
+      <button id="btnFull">全屏</button>
+    </div>
+
+    <div class="hint">拖动旋转 · 滚轮缩放 · 右键平移 · ↑↓ 切换候选</div>
+
+    <div class="section-box" id="sectionBox">
+      <img id="sectionImg" alt="配准剖面示意图">
+      <div class="section-cap" id="sectionCap">配准剖面</div>
+    </div>
+
+    <div class="error" id="error"></div>
+  </main>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '/vendor/jsm/loaders/GLTFLoader.js';
+import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---------------- three.js setup ---------------- */
+const canvas = $('canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, 1, 0.01, 100);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3546, 0.9));
+
+const key = new THREE.DirectionalLight(0xfff0dd, 1.9);
+key.position.set(2.5, 4.5, 3.5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.bias = -0.0005;
+scene.add(key);
+scene.add(key.target);
+
+const fill = new THREE.DirectionalLight(0x8fb8ff, 0.4);
+fill.position.set(-3, 1.5, -2);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0xffc98a, 0.35);
+rim.position.set(0, 2, -4);
+scene.add(rim);
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = true;
+controls.minPolarAngle = 0.05;
+controls.maxPolarAngle = Math.PI - 0.05;
+controls.rotateSpeed = 0.9;
+controls.zoomSpeed = 0.9;
+
+const pivot = new THREE.Group();
+scene.add(pivot);
+
+const loader = new GLTFLoader();
+const RESET_DIR = new THREE.Vector3(0.55, 0.58, 1.0).normalize();
+
+let state = null;
+let pieceNames = {};
+let order = [];
+let currentPiece = null;
+let currentCand = null;
+let currentRoot = null;
+let currentNodes = { match: null, contact: null };
+let mixer = null;
+let snapAction = null;
+let floorGroup = null;
+let lastFitDist = 1;
+let loadSeq = 0;
+
+let autoRotate = true;
+let matchVisible = true;
+let soundOn = true;
+let sectionVisible = false;
+
+const audio = new Audio('/audio/snap.wav');
+audio.preload = 'auto';
+audio.volume = 0.65;
+
+/* ---------------- UI helpers ---------------- */
+const statusEl = $('status');
+let statusTimer = 0;
+
+function setStatus(text, ok = false, hold = 0) {
+  clearTimeout(statusTimer);
+  statusEl.textContent = text;
+  statusEl.className = 'hud-status show' + (ok ? ' ok' : '');
+  if (hold > 0) {
+    statusTimer = setTimeout(() => statusEl.classList.remove('show'), hold);
+  }
+}
+
+function hideStatus() {
+  clearTimeout(statusTimer);
+  statusEl.classList.remove('show');
+}
+
+function showError(msg) {
+  const el = $('error');
+  el.textContent = msg;
+  el.style.display = 'block';
+}
+
+function hideError() {
+  $('error').style.display = 'none';
+}
+
+function confLabel(score) {
+  if (score >= 0.8) return '高';
+  if (score >= 0.5) return '中';
+  return '低';
+}
+
+function scoreClass(score) {
+  if (score >= 0.8) return 's-high';
+  if (score >= 0.5) return 's-mid';
+  return 's-low';
+}
+
+function fmt(v, digits = 2) {
+  return (v === null || v === undefined) ? '—' : Number(v).toFixed(digits);
+}
+
+function barHtml(label, value, color) {
+  const pct = (value === null || value === undefined) ? 0 : Math.max(0, Math.min(1, value)) * 100;
+  return '<div class="bar-row">' +
+    '<div class="bar-label">' + esc(label) + '</div>' +
+    '<div class="bar-track"><div class="bar-fill" style="width:' + pct.toFixed(1) + '%;background:' + color + '"></div></div>' +
+    '<div class="bar-val">' + (value === null || value === undefined ? '—' : Number(value).toFixed(2)) + '</div>' +
+    '</div>';
+}
+
+function playSound() {
+  if (!soundOn) return;
+  try {
+    audio.currentTime = 0;
+    const p = audio.play();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------------- scene cleanup ---------------- */
+function disposeObject(obj) {
+  if (!obj) return;
+  obj.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (m.map && m.map.dispose) m.map.dispose();
+        if (m.dispose) m.dispose();
+      }
+    }
+  });
+}
+
+function clearModel() {
+  if (mixer) {
+    try { mixer.stopAllAction(); mixer.uncacheRoot(currentRoot); } catch (e) { /* ignore */ }
+    mixer = null;
+  }
+  snapAction = null;
+  currentNodes = { match: null, contact: null };
+  if (currentRoot) {
+    pivot.remove(currentRoot);
+    disposeObject(currentRoot);
+    currentRoot = null;
+  }
+  if (floorGroup) {
+    scene.remove(floorGroup);
+    disposeObject(floorGroup);
+    floorGroup = null;
+  }
+  pivot.rotation.set(0, 0, 0);
+}
+
+function buildFloor(box, center, radius) {
+  floorGroup = new THREE.Group();
+  const y = box.min.y - center.y - radius * 0.035;
+
+  const grid = new THREE.GridHelper(radius * 8, 24, 0x35506e, 0x1b2a3c);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.42;
+  grid.position.y = y;
+  floorGroup.add(grid);
+
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(radius * 7, radius * 7),
+    new THREE.ShadowMaterial({ opacity: 0.3 })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = y - 0.001;
+  shadow.receiveShadow = true;
+  floorGroup.add(shadow);
+
+  scene.add(floorGroup);
+}
+
+function frameCamera(radius) {
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * Math.max(camera.aspect, 0.3));
+  const fitH = radius / Math.sin(vFov / 2);
+  const fitW = radius / Math.sin(hFov / 2);
+  const dist = Math.max(fitH, fitW) * 1.32;
+  lastFitDist = dist;
+
+  camera.position.copy(RESET_DIR).multiplyScalar(dist);
+  camera.near = Math.max(radius / 500, 0.001);
+  camera.far = radius * 200;
+  camera.updateProjectionMatrix();
+
+  controls.target.set(0, 0, 0);
+  controls.minDistance = radius * 0.55;
+  controls.maxDistance = radius * 12;
+  controls.update();
+
+  key.shadow.camera.left = -radius * 2.5;
+  key.shadow.camera.right = radius * 2.5;
+  key.shadow.camera.top = radius * 2.5;
+  key.shadow.camera.bottom = -radius * 2.5;
+  key.shadow.camera.near = 0.01;
+  key.shadow.camera.far = radius * 20;
+  key.shadow.camera.updateProjectionMatrix();
+}
+
+/* ---------------- model loading ---------------- */
+function applyMatch() {
+  try {
+    if (currentNodes.match) currentNodes.match.visible = matchVisible;
+    if (currentNodes.contact) currentNodes.contact.visible = matchVisible;
+  } catch (e) { /* ignore */ }
+}
+
+function playSnap(withSound = true) {
+  if (withSound) playSound();
+  if (!snapAction) {
+    setStatus('已就位 ✓', true, 1600);
+    return;
+  }
+  try {
+    snapAction.reset();
+    snapAction.play();
+  } catch (e) { /* ignore */ }
+  setStatus('吸附动画播放中…');
+}
+
+async function loadModel(url, meta) {
+  const seq = ++loadSeq;
+  hideStatus();
+  hideError();
+  setStatus('加载模型…');
+  clearModel();
+
+  try {
+    const gltf = await loader.loadAsync(url);
+    if (seq !== loadSeq) {
+      disposeObject(gltf.scene);
+      return;
+    }
+
+    const root = gltf.scene;
+    root.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+
+    pivot.add(root);
+    currentRoot = root;
+
+    const box = new THREE.Box3().setFromObject(root);
+    const center = box.getCenter(new THREE.Vector3());
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const radius = Math.max(sphere.radius, 0.01);
+
+    // 把模型包围盒中心移到原点，让 pivot 绕中心旋转
+    root.position.sub(center);
+
+    buildFloor(box, center, radius);
+    frameCamera(radius);
+
+    currentNodes.match = root.getObjectByName((meta && meta.match_node) || 'match_lines');
+    currentNodes.contact = root.getObjectByName((meta && meta.contact_node) || 'contact_patch');
+    applyMatch();
+
+    const clips = gltf.animations || [];
+    if (clips.length > 0) {
+      mixer = new THREE.AnimationMixer(root);
+      const wanted = (meta && meta.snap_anim) || 'snap';
+      const clip = clips.find((c) => c.name === wanted) || clips[0];
+      snapAction = mixer.clipAction(clip);
+      snapAction.setLoop(THREE.LoopOnce, 1);
+      snapAction.clampWhenFinished = true;
+      mixer.addEventListener('finished', (e) => {
+        if (snapAction && e.action === snapAction) {
+          setStatus('已吸附 ✓', true, 2200);
+        }
+      });
+      playSnap(false);
+    } else {
+      setStatus('模型无吸附动画 · 拖动旋转查看', true, 2400);
+    }
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    console.error(e);
+    setStatus('模型加载失败');
+    showError('模型加载失败：' + (e && e.message ? e.message : e) + '（' + url + '）');
+  }
+}
+
+/* ---------------- selection / HUD ---------------- */
+function markActive(key) {
+  document.querySelectorAll('.cand').forEach((el) => {
+    el.classList.toggle('active', el.dataset.key === key);
+  });
+}
+
+function updateHud(piece, cand) {
+  if (!cand) {
+    $('title').textContent = piece.id + ' ' + (piece.name || '') + ' · 单片模型';
+    $('subtitle').textContent = '单片视图 · 不参与候选评分';
+    $('chips').innerHTML = '<div class="chip">单片模型</div>';
+    return;
+  }
+  const candName = pieceNames[cand.piece_id] ? ' · ' + pieceNames[cand.piece_id] : '';
+  $('title').textContent = piece.id + ' × ' + cand.piece_id + '  拼合预览';
+  $('subtitle').textContent =
+    piece.name + candName +
+    ' · 综合置信度 ' + (cand.score * 100).toFixed(1) + '%' +
+    ' · RMSE ' + fmt(cand.rmse_mm) + ' mm' +
+    ' · 接触面积比 ' + fmt(cand.contact_ratio);
+  $('chips').innerHTML =
+    '<div class="chip">等级 ' + confLabel(cand.score) + '</div>' +
+    '<div class="chip">形 ' + fmt(cand.shape) + '</div>' +
+    '<div class="chip">纹 ' + fmt(cand.pattern) + '</div>' +
+    '<div class="chip">文 ' + fmt(cand.text) + '</div>';
+}
+
+function setSection(piece, cand) {
+  if (cand && cand.section_img) {
+    $('sectionImg').src = '/assets/' + cand.section_img;
+    $('sectionCap').textContent = piece.id + ' × ' + cand.piece_id + ' · 断口配准剖面（演示示意）';
+  } else {
+    $('sectionImg').removeAttribute('src');
+    $('sectionCap').textContent = '暂无剖面图';
+  }
+}
+
+function selectCandidate(piece, cand) {
+  currentPiece = piece;
+  currentCand = cand;
+  markActive(piece.id + '-' + cand.piece_id);
+  history.replaceState(null, '', '#' + piece.id + '-' + cand.piece_id);
+  updateHud(piece, cand);
+  setSection(piece, cand);
+  playSound();
+  if (cand.pair_glb) {
+    loadModel('/' + cand.pair_glb, cand);
+  } else {
+    loadModel('/models/piece.glb', null);
+  }
+}
+
+function selectSingle(piece) {
+  currentPiece = piece;
+  currentCand = null;
+  markActive(piece.id + '-single');
+  history.replaceState(null, '', '#' + piece.id + '-single');
+  updateHud(piece, null);
+  setSection(piece, null);
+  loadModel('/models/piece.glb', null);
+}
+
+function stepSelection(delta) {
+  if (!order.length) return;
+  let idx = -1;
+  for (let i = 0; i < order.length; i++) {
+    const it = order[i];
+    if (currentCand && it.p.id === currentPiece.id && it.c.piece_id === currentCand.piece_id) {
+      idx = i;
+      break;
+    }
+  }
+  const next = (idx + delta + order.length) % order.length;
+  selectCandidate(order[next].p, order[next].c);
+}
+
+function applyHash() {
+  if (!state) return;
+  const raw = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+  const parts = raw.split('-');
+  if (parts.length === 2) {
+    const piece = state.pieces.find((p) => p.id === parts[0]);
+    if (piece) {
+      if (parts[1] === 'single') { selectSingle(piece); return; }
+      const cand = (piece.candidates || []).find((c) => c.piece_id === parts[1]);
+      if (cand) { selectCandidate(piece, cand); return; }
+    }
+  }
+  // 默认：第一片的第一候选
+  for (const p of state.pieces) {
+    if (p.candidates && p.candidates.length) {
+      selectCandidate(p, p.candidates[0]);
+      return;
+    }
+  }
+  if (state.pieces.length) selectSingle(state.pieces[0]);
+}
+
+/* ---------------- sidebar ---------------- */
+function buildList() {
+  const list = $('list');
+  list.innerHTML = '';
+  pieceNames = {};
+  order = [];
+
+  const pieces = state.pieces || [];
+  if (!pieces.length) {
+    list.innerHTML = '<div class="loading">没有演示数据</div>';
+    return;
+  }
+  for (const p of pieces) pieceNames[p.id] = p.name || '';
+
+  for (const p of pieces) {
+    const group = document.createElement('div');
+    group.className = 'piece-group';
+
+    const head = document.createElement('div');
+    head.className = 'piece-title';
+    const nameWrap = document.createElement('div');
+    nameWrap.innerHTML = esc(p.id) + '<span class="p-name">' + esc(p.name || '') + '</span>';
+    const singleBtn = document.createElement('button');
+    singleBtn.className = 'piece-single';
+    singleBtn.textContent = '单片';
+    singleBtn.title = '查看单片模型';
+    singleBtn.addEventListener('click', () => selectSingle(p));
+    head.appendChild(nameWrap);
+    head.appendChild(singleBtn);
+    group.appendChild(head);
+
+    for (const c of (p.candidates || [])) {
+      order.push({ p, c });
+      const btn = document.createElement('button');
+      btn.className = 'cand';
+      btn.dataset.key = p.id + '-' + c.piece_id;
+      btn.innerHTML =
+        '<div class="cand-top">' +
+          '<div class="cand-name">#' + esc(c.rank) + ' ' + esc(c.piece_id) +
+            '<span class="cand-sub">' + esc(pieceNames[c.piece_id] || '未登记') + '</span></div>' +
+          '<div class="cand-score ' + scoreClass(c.score) + '">' + (c.score * 100).toFixed(1) + '%</div>' +
+        '</div>' +
+        '<div class="cand-meta">' +
+          '<span>RMSE ' + fmt(c.rmse_mm) + ' mm</span>' +
+          '<span>接触 ' + fmt(c.contact_ratio) + '</span>' +
+        '</div>' +
+        barHtml('形', c.shape, '#4C8DFF') +
+        barHtml('纹', c.pattern, '#34C08A') +
+        barHtml('文', c.text, '#B07CF5');
+      btn.addEventListener('click', () => selectCandidate(p, c));
+      group.appendChild(btn);
+    }
+    list.appendChild(group);
+  }
+}
+
+/* ---------------- controls ---------------- */
+function toggleRotate() {
+  autoRotate = !autoRotate;
+  $('btnRotate').textContent = '自动旋转：' + (autoRotate ? '开' : '关');
+  $('btnRotate').classList.toggle('on', autoRotate);
+}
+
+function toggleMatch() {
+  matchVisible = !matchVisible;
+  $('btnMatch').textContent = '匹配线：' + (matchVisible ? '开' : '关');
+  $('btnMatch').classList.toggle('on', matchVisible);
+  applyMatch();
+}
+
+function toggleSound() {
+  soundOn = !soundOn;
+  $('btnSound').textContent = '音效：' + (soundOn ? '开' : '关');
+  $('btnSound').classList.toggle('on', soundOn);
+}
+
+function toggleSection() {
+  sectionVisible = !sectionVisible;
+  $('btnSection').classList.toggle('on', sectionVisible);
+  $('sectionBox').classList.toggle('show', sectionVisible);
+}
+
+function resetView() {
+  pivot.rotation.y = 0;
+  camera.position.copy(RESET_DIR).multiplyScalar(lastFitDist);
+  controls.target.set(0, 0, 0);
+  controls.update();
+}
+
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await $('stage').requestFullscreen();
+    }
+  } catch (e) { /* ignore */ }
+}
+
+$('btnRotate').addEventListener('click', toggleRotate);
+$('btnMatch').addEventListener('click', toggleMatch);
+$('btnReplay').addEventListener('click', () => playSnap(true));
+$('btnSound').addEventListener('click', toggleSound);
+$('btnSection').addEventListener('click', toggleSection);
+$('btnReset').addEventListener('click', resetView);
+$('btnFull').addEventListener('click', toggleFullscreen);
+
+document.addEventListener('fullscreenchange', () => {
+  $('btnFull').textContent = document.fullscreenElement ? '退出全屏' : '全屏';
+  $('btnFull').classList.toggle('on', !!document.fullscreenElement);
+  requestAnimationFrame(resize);
+});
+
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Space') { e.preventDefault(); toggleRotate(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); stepSelection(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); stepSelection(-1); }
+  else if (e.key === 'r' || e.key === 'R') { playSnap(true); }
+});
+
+window.addEventListener('hashchange', applyHash);
+
+/* ---------------- loop / resize ---------------- */
+function resize() {
+  const w = canvas.clientWidth || 1;
+  const h = canvas.clientHeight || 1;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(canvas);
+resize();
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (mixer) mixer.update(dt);
+  if (autoRotate && currentRoot) pivot.rotation.y += dt * 0.55;
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ---------------- boot ---------------- */
+(async function boot() {
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    state = await res.json();
+    let notice = '';
+    for (const p of (state.pieces || [])) {
+      if (!notice && p.notice) notice = p.notice;
+    }
+    $('notice').textContent = notice || '演示数据：拼合模型为程序合成，不代表真实配准精度';
+    buildList();
+    applyHash();
+  } catch (e) {
+    console.error(e);
+    $('list').innerHTML = '<div class="loading">加载失败，请确认已运行 tools/mock-server.js</div>';
+    showError('无法加载演示数据：' + (e && e.message ? e.message : e));
+  }
+})();
+</script>
+</body>
+</html>
