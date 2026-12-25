@@ -178,6 +178,11 @@ App 端任务流在「引导页 → 任务流」：五步串行，显示每步�
 更大文件可改用 `request.uploadFile` 的流式上传（拿不到响应体，需要板端配合回查任务结果）。
 `/version` 是可选接口，用于引导页显示板端版本。
 
+> 若第一步报 **Operation timeout**：说明手机到板端的 TCP 连接超时，视频还没开始上传。
+> 先确认手机和板端在同一网段（手机 Wi-Fi 详情里的 IP 与板端 IP 前三段一致），
+> 再用手机浏览器打开 `http://板端IP:8080/version` 验证；Windows 板端还需放行 8080 端口防火墙。
+> App 现在会在上传前先探测连通性，失败时直接给出“无法连接板端…”的明确提示。
+
 CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 BOM，Excel 直接打开不乱码。
 
 ## 常见问题

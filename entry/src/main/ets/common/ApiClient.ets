@@ -14,6 +14,7 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { normalizeBoardUrl } from './BoardUrl';
 
 const MAX_UPLOAD_BYTES: number = 100 * 1024 * 1024;
@@ -125,6 +126,44 @@ export class ApiClient {
         throw new Error(`HTTP ${resp.responseCode}`);
       }
       return resp.result as string;
+    } catch (err) {
+      const be = err as BusinessError;
+      if (be.code === 2300028) {
+        throw new Error('请求超时：板端无响应或上传耗时过长，请确认手机与板端在同一网络、板端服务已启动，并尽量缩短视频时长');
+      }
+      if (be.code === 2300007) {
+        throw new Error('无法连接板端：连接被拒绝，请检查板端地址和端口、板端服务是否启动');
+      }
+      if (be.code === 2300006) {
+        throw new Error('无法连接板端：地址解析失败，请检查板端地址');
+      }
+      throw err as Error;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /** 上传前先做一次轻量连通性探测，避免大视频盲目上传后才报连接超时 */
+  private static async pingBoard(base: string): Promise<void> {
+    const req = http.createHttp();
+    try {
+      await req.request(`${base}/`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 4000,
+        readTimeout: 4000,
+        expectDataType: http.HttpDataType.STRING
+      });
+    } catch (err) {
+      const be = err as BusinessError;
+      let hint: string = `网络错误 ${be.code}`;
+      if (be.code === 2300028) {
+        hint = '连接超时';
+      } else if (be.code === 2300007) {
+        hint = '连接被拒绝';
+      } else if (be.code === 2300006) {
+        hint = '地址解析失败';
+      }
+      throw new Error(`无法连接板端 ${base}（${hint}）：请确认手机与板端在同一 Wi-Fi，板端服务已启动，端口未被防火墙拦截`);
     } finally {
       req.destroy();
     }
@@ -133,6 +172,7 @@ export class ApiClient {
   /** ① 质检：失败不进入后续流程 */
   static async quality(baseUrl: string, videoPath: string, cardPath: string): Promise<QualityResult> {
     const base: string = normalizeBoardUrl(baseUrl);
+    await ApiClient.pingBoard(base);
     const parts: FilePart[] = [
       { name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath },
       { name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath }
