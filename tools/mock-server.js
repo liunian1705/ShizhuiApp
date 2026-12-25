@@ -11,6 +11,7 @@
  * 手机 App 里填：http://<本机局域网IP>:8080
  * 电脑浏览器打开：http://localhost:8080
  * 大屏 3D 拼合预览：http://localhost:8080/3d
+ * 大屏实时监测：http://localhost:8080/live
  */
 'use strict';
 
@@ -65,6 +66,155 @@ function state() {
     };
   });
   return { pieces: pieces, server_time: new Date().toISOString() };
+}
+
+/* ======================= 实时监测（板端状态推送） ======================= */
+// 本服务在演示里扮演「板端」：手机 App 的每个分析请求都算一次板端事件，
+// 板端把结果与进度存在这里，电脑端 /live 页面通过 SSE（失败时轮询）实时接收。
+// 生产环境把同样的结构放到 RK3588 板端即可，电脑只负责显示，不参与分析。
+
+const STAGE_ORDER = ['quality', 'upload', 'fracture', 'match', 'report'];
+const sseClients = new Set();
+let liveSeq = 0;
+let live = emptyLive();
+let liveHistory = [];
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function emptySteps() {
+  return {
+    quality: { status: 'wait', at: '', data: null },
+    upload: { status: 'wait', at: '', data: null },
+    fracture: { status: 'wait', at: '', data: null },
+    match: { status: 'wait', at: '', data: null },
+    report: { status: 'wait', at: '', data: null }
+  };
+}
+
+function emptyLive() {
+  return {
+    id: '',
+    piece_id: '',
+    piece_name: '',
+    started_at: '',
+    updated_at: '',
+    stage: 'idle',
+    progress: 0,
+    steps: emptySteps(),
+    meta: null,
+    candidates: [],
+    elapsed_ms: 0
+  };
+}
+
+function beginLive() {
+  liveSeq += 1;
+  live = emptyLive();
+  live.id = 'J' + liveSeq;
+  live.started_at = nowIso();
+}
+
+function ensureLive(pieceId) {
+  if (!live.id) {
+    beginLive();
+  }
+  if (pieceId) {
+    setLivePiece(pieceId);
+  }
+}
+
+function setLivePiece(pieceId) {
+  live.piece_id = String(pieceId);
+  const found = loadPieces().find(function (p) { return p.id === live.piece_id; });
+  if (found) {
+    live.piece_name = found.name;
+  }
+}
+
+function setLiveStep(name, status, data) {
+  if (!live.steps[name]) {
+    return;
+  }
+  const step = live.steps[name];
+  step.status = status;
+  step.at = nowIso();
+  if (data !== undefined) {
+    step.data = data;
+  }
+  live.stage = name;
+  live.updated_at = nowIso();
+  live.progress = STAGE_ORDER.filter(function (k) { return live.steps[k].status === 'ok'; }).length;
+}
+
+function livePayload() {
+  return { live: live, history: liveHistory.slice(0, 6), server_time: nowIso() };
+}
+
+function sendSseEvent(res, payload) {
+  try {
+    res.write('event: live\ndata: ' + JSON.stringify(payload) + '\n\n');
+  } catch (e) {
+    /* 连接已断开，交给 close 事件清理 */
+  }
+}
+
+function broadcastLive() {
+  const payload = livePayload();
+  sseClients.forEach(function (client) {
+    sendSseEvent(client, payload);
+  });
+}
+
+function parseUploadMeta(buf, contentType) {
+  try {
+    const m = /boundary=([^;]+)/i.exec(contentType || '');
+    if (!m) {
+      return null;
+    }
+    const boundary = m[1].trim().replace(/^"|"$/g, '');
+    const raw = buf.toString('latin1');
+    const marker = 'name="meta.json"';
+    const mi = raw.indexOf(marker);
+    if (mi < 0) {
+      return null;
+    }
+    const headEnd = raw.indexOf('\r\n\r\n', mi);
+    if (headEnd < 0) {
+      return null;
+    }
+    const partEnd = raw.indexOf('\r\n--' + boundary, headEnd + 4);
+    if (partEnd < 0) {
+      return null;
+    }
+    const jsonText = Buffer.from(raw.slice(headEnd + 4, partEnd), 'latin1').toString('utf8');
+    return JSON.parse(jsonText);
+  } catch (e) {
+    return null;
+  }
+}
+
+function recordHistory() {
+  const top = live.candidates && live.candidates[0] ? live.candidates[0] : null;
+  const entry = {
+    id: live.id,
+    piece_id: live.piece_id,
+    piece_name: live.piece_name,
+    top_piece_id: top ? top.piece_id : '',
+    top_score: top ? top.score : 0,
+    elapsed_ms: live.elapsed_ms,
+    at: nowIso()
+  };
+  const idx = liveHistory.findIndex(function (h) { return h.id === live.id; });
+  if (idx >= 0) {
+    liveHistory[idx] = entry;
+  } else {
+    liveHistory.unshift(entry);
+  }
+  if (liveHistory.length > 8) {
+    liveHistory = liveHistory.slice(0, 8);
+  }
 }
 
 function esc(s) {
@@ -148,7 +298,10 @@ function dashboardHtml() {
     '.mini:hover{text-decoration:underline}',
     '</style></head><body><div class="wrap">',
     '<div class="topbar"><h1>拾缀 · 电脑端演示数据</h1>',
-    '<a class="btn3d" href="/3d" target="_blank">大屏 3D 拼合预览 →</a></div>',
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">',
+    '<a class="btn3d" href="/live" target="_blank">大屏实时监测 →</a>',
+    '<a class="btn3d" href="/3d" target="_blank">大屏 3D 拼合预览 →</a>',
+    '</div></div>',
     '<div class="sub">同一份数据同时供手机 App 和本页面使用 · 每 5 秒自动刷新</div>',
     '<div class="hint">手机 App 的「板端地址」填：' + ips.map(function (u) { return '<code>' + esc(u) + '</code>'; }).join(' 或 ') + '<br>',
     '手机需与电脑在同一局域网；Windows 首次运行可能弹防火墙提示，选择「允许访问」。</div>',
@@ -191,6 +344,9 @@ function serveReportPdf(res, pieceId, fresh) {
     sendJson(res, 400, { error: 'bad piece id' });
     return;
   }
+  ensureLive(piece);
+  setLiveStep('report', 'run', null);
+  broadcastLive();
   const cacheDir = path.join(REPORT_DIR, 'cache');
   fs.mkdirSync(cacheDir, { recursive: true });
   const out = path.join(cacheDir, piece + '.pdf');
@@ -212,12 +368,18 @@ function serveReportPdf(res, pieceId, fresh) {
     // stdio 用 inherit：沙箱/受限环境里 pipe 会 EPERM，Python 的日志直接打到本服务控制台
     const r = spawnSync(PYTHON, args, { cwd: ROOT, timeout: 120000, stdio: 'inherit' });
     if (r.error || r.status !== 0) {
+      setLiveStep('report', 'fail', { error: 'report generation failed', piece_id: piece });
+      broadcastLive();
       sendJson(res, 500, { error: 'report generation failed', detail: String((r.error && r.error.message) || ('exit ' + r.status)) });
       return;
     }
     file = out;
   }
   const buf = fs.readFileSync(file);
+  setLivePiece(piece);
+  setLiveStep('report', 'ok', { bytes: buf.length, piece_id: piece });
+  recordHistory();
+  broadcastLive();
   res.writeHead(200, {
     'Content-Type': 'application/pdf',
     'Content-Length': buf.length,
@@ -316,6 +478,41 @@ const server = http.createServer(function (req, res) {
     return;
   }
 
+  if (req.method === 'GET' && (p === '/live' || p === '/live.html')) {
+    serveStatic(res, WEB_DIR, 'live.html');
+    return;
+  }
+
+  if (req.method === 'GET' && p === '/api/live') {
+    sendJson(res, 200, livePayload());
+    return;
+  }
+
+  if (req.method === 'GET' && p === '/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Access-Control-Allow-Origin': '*'
+    });
+    res.write('retry: 2000\n\n');
+    sendSseEvent(res, livePayload());
+    sseClients.add(res);
+    const heartbeat = setInterval(function () {
+      try {
+        res.write(': ping\n\n');
+      } catch (e) {
+        /* ignore */
+      }
+    }, 15000);
+    req.on('close', function () {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    });
+    return;
+  }
+
   if (req.method === 'GET' && p.startsWith('/vendor/')) {
     serveStatic(res, VENDOR_DIR, p.slice('/vendor/'.length));
     return;
@@ -361,6 +558,16 @@ const server = http.createServer(function (req, res) {
       const out = JSON.parse(JSON.stringify(data));
       out.elapsed_ms = Math.floor(21000 + Math.random() * 5000);
       out.generated_at = new Date().toISOString();
+      ensureLive(pieceId);
+      live.candidates = out.candidates;
+      live.elapsed_ms = out.elapsed_ms;
+      setLiveStep('match', 'ok', {
+        elapsed_ms: out.elapsed_ms,
+        generated_at: out.generated_at,
+        candidates: out.candidates
+      });
+      recordHistory();
+      broadcastLive();
       sendJson(res, 200, out);
     });
     return;
@@ -368,16 +575,42 @@ const server = http.createServer(function (req, res) {
 
   // 其余板端接口先给桩，方便 App 后续联调
   if (req.method === 'POST' && p === '/quality') {
+    const requestBytes = Number(req.headers['content-length'] || 0);
+    const result = { pass: true, reason: '', suggestion: '', n_frames: 38 };
+    beginLive();
+    setLiveStep('quality', 'ok', {
+      pass: result.pass,
+      reason: result.reason,
+      suggestion: result.suggestion,
+      n_frames: result.n_frames,
+      request_bytes: requestBytes
+    });
+    broadcastLive();
     req.resume();
-    sendJson(res, 200, { pass: true, reason: '', suggestion: '', n_frames: 38 });
+    sendJson(res, 200, result);
     return;
   }
   if (req.method === 'POST' && p === '/piece/upload') {
-    let body = '';
-    req.on('data', function (chunk) { body += chunk; });
+    const chunks = [];
+    req.on('data', function (chunk) { chunks.push(chunk); });
     req.on('end', function () {
-      const m = /"piece_id"\s*:\s*"([^"]+)"/.exec(body);
-      sendJson(res, 200, { piece_id: m ? m[1] : 'P03', ok: true });
+      const buf = Buffer.concat(chunks);
+      const meta = parseUploadMeta(buf, req.headers['content-type']);
+      let pieceId = meta && meta.piece_id ? String(meta.piece_id) : '';
+      if (!pieceId) {
+        const m = /"piece_id"\s*:\s*"([^"]+)"/.exec(buf.toString('latin1'));
+        pieceId = m ? m[1] : 'P03';
+      }
+      ensureLive(pieceId);
+      live.meta = meta;
+      setLiveStep('upload', 'ok', {
+        ok: true,
+        piece_id: pieceId,
+        upload_bytes: buf.length,
+        meta: meta
+      });
+      broadcastLive();
+      sendJson(res, 200, { piece_id: pieceId, ok: true });
     });
     return;
   }
@@ -393,13 +626,17 @@ const server = http.createServer(function (req, res) {
         }
       } catch (e) {
       }
-      sendJson(res, 200, {
+      const result = {
         piece_id: pieceId,
         fracture_area_mm2: 1280.5,
         iou_est: 0.78,
         boundary_points: 256,
         path: '30_fracture/' + pieceId + '_fracture.ply'
-      });
+      };
+      ensureLive(pieceId);
+      setLiveStep('fracture', 'ok', result);
+      broadcastLive();
+      sendJson(res, 200, result);
     });
     return;
   }
@@ -411,6 +648,15 @@ const server = http.createServer(function (req, res) {
   if (req.method === 'GET' && p === '/report') {
     const pieceId = url.searchParams.get('piece_id') || 'P03';    const data = loadCandidates(pieceId);
     const top = data && data.candidates && data.candidates[0] ? data.candidates[0] : null;
+    ensureLive(pieceId);
+    setLiveStep('report', 'ok', {
+      piece_id: pieceId,
+      summary: top
+        ? `${pieceId} 最可能与 ${top.piece_id} 缀合，置信度 ${(top.score * 100).toFixed(1)}%`
+        : '暂无候选',
+      candidate_count: data ? data.candidates.length : 0
+    });
+    broadcastLive();
     sendJson(res, 200, {
       piece_id: pieceId,
       generated_at: new Date().toISOString(),
@@ -437,6 +683,7 @@ server.listen(PORT, '0.0.0.0', function () {
   console.log('');
   console.log('拾缀 · 演示数据服务已启动');
   console.log('  电脑浏览: http://localhost:' + PORT);
+  console.log('  实时监测: http://localhost:' + PORT + '/live');
   console.log('  3D 预览: http://localhost:' + PORT + '/3d');
   lanIps().forEach(function (ip) {
     console.log('  手机 App: http://' + ip + ':' + PORT);

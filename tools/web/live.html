@@ -1,0 +1,963 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾缀 · 大屏实时监测</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #10161e;
+    --panel-2: #141c26;
+    --line: #1e2a39;
+    --line-2: #26384c;
+    --text: #e6edf5;
+    --muted: #8494a8;
+    --dim: #64748b;
+    --blue: #4C8DFF;
+    --green: #34C08A;
+    --purple: #B07CF5;
+    --amber: #E8A33D;
+    --red: #e68080;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  #app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+  /* ---------- top bar ---------- */
+  #topbar {
+    height: 54px; flex: 0 0 54px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 22px; border-bottom: 1px solid var(--line); background: #0d131b;
+  }
+  .brand { font-size: 19px; font-weight: 700; letter-spacing: 3px; color: #fff; white-space: nowrap; }
+  .brand span { font-size: 10px; font-weight: 400; letter-spacing: 3px; color: var(--dim); margin-left: 8px; }
+  .brand .live-tag {
+    display: inline-block; margin-left: 14px; font-size: 11px; letter-spacing: 1px; color: #7fe3ae;
+    border: 1px solid #2b5a45; background: rgba(52,192,138,.1); border-radius: 999px; padding: 2px 10px; vertical-align: 2px;
+  }
+  .top-right { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+  .conn { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line-2); border-radius: 999px; }
+  .conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); display: inline-block; }
+  .conn.ok i { background: var(--green); box-shadow: 0 0 6px rgba(52,192,138,.8); }
+  .conn.poll i { background: var(--amber); }
+  .conn.bad i { background: var(--red); }
+  .clock { font-variant-numeric: tabular-nums; color: #cfe0f3; min-width: 70px; text-align: center; }
+  .toplink {
+    font: inherit; color: #9db8d8; text-decoration: none; background: #172231; border: 1px solid var(--line-2);
+    border-radius: 8px; padding: 5px 10px; cursor: pointer; white-space: nowrap;
+  }
+  .toplink:hover { border-color: var(--blue); color: #eaf3ff; }
+
+  /* ---------- layout ---------- */
+  #layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 330px minmax(0, 1fr) 340px; }
+  aside { background: var(--panel); min-height: 0; overflow-y: auto; padding: 12px; }
+  #left { border-right: 1px solid var(--line); }
+  #right { border-left: 1px solid var(--line); }
+  aside::-webkit-scrollbar { width: 8px; }
+  aside::-webkit-scrollbar-thumb { background: #223246; border-radius: 4px; }
+
+  .panel { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: #dce8f7; }
+  .pill { font-size: 11px; color: #9db8d8; border: 1px solid #2a3f57; background: #12202f; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+  .muted { color: var(--dim); font-size: 12px; line-height: 1.6; }
+
+  .job-meta { font-size: 12px; color: var(--muted); margin-bottom: 8px; word-break: break-all; }
+  .progress { height: 5px; background: #1d2a3a; border-radius: 3px; overflow: hidden; margin-bottom: 12px; }
+  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #3a7bd5, #4fe3a1); transition: width .3s; }
+  .step { display: flex; gap: 8px; padding: 6px 0; border-top: 1px dashed #1c2938; }
+  .step:first-of-type { border-top: none; }
+  .step-ico { flex: 0 0 18px; height: 18px; border-radius: 50%; text-align: center; line-height: 17px; font-size: 11px; border: 1px solid #2a3f57; color: var(--dim); margin-top: 1px; }
+  .step.ok .step-ico { color: #0b1a12; background: var(--green); border-color: var(--green); }
+  .step.run .step-ico { color: #1c1405; background: var(--amber); border-color: var(--amber); }
+  .step.fail .step-ico { color: #fff; background: #b2494e; border-color: #b2494e; }
+  .step-body { flex: 1 1 auto; min-width: 0; }
+  .step-title { font-size: 12px; color: #cfe0f3; display: flex; justify-content: space-between; gap: 8px; }
+  .step-title time { color: var(--dim); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
+  .step-detail { font-size: 11px; color: var(--muted); margin-top: 1px; word-break: break-all; }
+
+  .kv-row { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px dashed #1c2938; font-size: 12px; }
+  .kv-row:last-child { border-bottom: none; }
+  .kv-k { color: var(--muted); flex: 0 0 auto; }
+  .kv-v { color: #dbe6f2; text-align: right; word-break: break-all; }
+  .kv-v.mono { font-family: Consolas, monospace; font-size: 11px; color: #9db8d8; }
+
+  .verdict { font-size: 12px; color: var(--muted); line-height: 1.65; margin-bottom: 10px; }
+  .verdict b { display: block; font-size: 16px; color: #fff; margin-bottom: 2px; }
+  .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .metric { background: #0f1924; border: 1px solid #1f2e40; border-radius: 9px; padding: 8px 10px; }
+  .metric .k { font-size: 10px; color: var(--dim); }
+  .metric .v { font-size: 17px; font-weight: 700; color: #eaf3ff; margin-top: 1px; font-variant-numeric: tabular-nums; }
+  .metric .v small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 2px; }
+
+  .bar-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .bar-label { width: 14px; font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+  .bar-track { flex: 1 1 auto; height: 7px; background: #1d2a3a; border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; transition: width .3s; }
+  .bar-val { width: 34px; text-align: right; font-size: 11px; color: #8fa1b5; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+  .note { margin-top: 10px; font-size: 11px; color: var(--dim); line-height: 1.55; }
+
+  .cand-list { display: flex; flex-direction: column; gap: 8px; }
+  .cand {
+    display: block; width: 100%; text-align: left; font: inherit; color: #dbe6f2; cursor: pointer;
+    background: #0f1924; border: 1px solid #1f2e40; border-radius: 10px; padding: 9px 10px 10px;
+    transition: border-color .15s, background .15s;
+  }
+  .cand:hover { border-color: #33506e; background: #132130; }
+  .cand.active { border-color: var(--blue); background: #16263c; box-shadow: 0 0 0 1px var(--blue) inset; }
+  .cand-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .cand-name { font-size: 13px; font-weight: 600; }
+  .cand-name .cand-sub { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .cand-score { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .s-high { color: #4fe3a1; } .s-mid { color: #f2b45e; } .s-low { color: #e68080; }
+  .cand-meta { display: flex; gap: 12px; margin-top: 3px; font-size: 11px; color: var(--dim); }
+
+  .hist-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px dashed #1c2938; font-size: 12px; }
+  .hist-row:last-child { border-bottom: none; }
+  .hist-row b { color: #dbe6f2; font-weight: 600; }
+  .hist-row .hs { color: var(--green); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hist-row time { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+  /* ---------- stage ---------- */
+  #stage { position: relative; min-width: 0; overflow: hidden; background: radial-gradient(circle at 50% 38%, #1b2634 0%, #0e141c 58%, #080b0f 100%); }
+  #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: grab; }
+  #canvas:active { cursor: grabbing; }
+  .hud-top { position: absolute; top: 20px; left: 24px; right: 24px; pointer-events: none; z-index: 2; text-shadow: 0 1px 8px rgba(0,0,0,.55); }
+  .title { font-size: 25px; font-weight: 700; color: #fff; letter-spacing: .5px; }
+  .subtitle { margin-top: 5px; font-size: 12.5px; color: #a8bacf; }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+  .chip { font-size: 11.5px; color: #cfe0f3; background: rgba(16,24,34,.78); border: 1px solid #243447; border-radius: 999px; padding: 3px 10px; }
+  .hud-status {
+    position: absolute; left: 24px; bottom: 84px; z-index: 3; font-size: 12px; color: #b9cde3;
+    background: rgba(14,21,30,.86); border: 1px solid #223244; border-radius: 999px; padding: 6px 12px;
+    opacity: 0; transition: opacity .25s; pointer-events: none;
+  }
+  .hud-status.show { opacity: 1; }
+  .hud-status.ok { color: #7fe3ae; border-color: #2b5a45; }
+  .empty {
+    position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; pointer-events: none; padding: 0 30px; background: rgba(8,12,17,.35);
+  }
+  .empty-title { font-size: 22px; font-weight: 700; color: #cfe0f3; letter-spacing: 1px; }
+  .empty-sub { margin-top: 10px; font-size: 13px; color: var(--muted); line-height: 1.8; }
+  .empty-sub code { font-family: Consolas, monospace; color: #9db8d8; background: #111c28; border: 1px solid #223244; border-radius: 5px; padding: 1px 6px; }
+
+  .toolbar {
+    position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 7px; z-index: 3;
+    background: rgba(13,20,29,.88); border: 1px solid #223244; border-radius: 14px; padding: 8px; backdrop-filter: blur(8px);
+  }
+  .toolbar button {
+    font: inherit; font-size: 12px; color: #c9d8ea; cursor: pointer; white-space: nowrap;
+    background: #172231; border: 1px solid #26384c; border-radius: 9px; padding: 7px 11px;
+  }
+  .toolbar button:hover { background: #1d2d42; color: #eef6ff; }
+  .toolbar button.on { background: #1d3a5e; border-color: var(--blue); color: #eaf3ff; }
+  .hint { position: absolute; right: 20px; bottom: 29px; z-index: 3; font-size: 11px; color: #5f7187; pointer-events: none; }
+  .section-box {
+    position: absolute; right: 20px; bottom: 82px; width: 300px; z-index: 3; display: none;
+    background: rgba(14,21,30,.9); border: 1px solid #223244; border-radius: 12px; padding: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.35);
+  }
+  .section-box.show { display: block; }
+  .section-box img { display: block; width: 100%; border-radius: 8px; background: #f5f6f8; }
+  .section-cap { margin-top: 6px; font-size: 11px; color: var(--muted); text-align: center; }
+  .error {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 70%; z-index: 6; display: none;
+    background: #2a1416; border: 1px solid #6b2b30; color: #ffc9ce; padding: 14px 18px; border-radius: 12px; font-size: 13px; line-height: 1.6;
+  }
+
+  @media (max-width: 1500px) {
+    #layout { grid-template-columns: 290px minmax(0, 1fr) 300px; }
+    .title { font-size: 21px; }
+    .hint { display: none; }
+  }
+  @media (max-width: 1180px) {
+    #layout { grid-template-columns: 250px minmax(0, 1fr) 260px; }
+    .toolbar { flex-wrap: wrap; justify-content: center; max-width: calc(100% - 24px); }
+    .brand .live-tag { display: none; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">拾缀<span>SHIZHUI</span><span class="live-tag">实时监测</span></div>
+    <div class="top-right">
+      <div class="conn" id="conn"><i></i><span id="connText">连接中…</span></div>
+      <div class="clock" id="clock">--:--:--</div>
+      <a class="toplink" href="/3d" target="_blank">3D 预览</a>
+      <a class="toplink" href="/" target="_blank">数据页</a>
+      <button class="toplink" id="btnFull">全屏</button>
+    </div>
+  </header>
+  <div id="layout">
+    <aside id="left">
+      <section class="panel">
+        <div class="panel-head"><h2>实时任务</h2><span class="pill" id="stagePill">等待中</span></div>
+        <div class="job-meta" id="jobMeta">等待手机端发起任务…</div>
+        <div class="progress"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="steps" id="steps"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>采集质量</h2><span class="pill" id="qcPill">—</span></div>
+        <div id="captureBox"><div class="muted">等待手机端采集质检…</div></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>断口分析</h2></div>
+        <div id="fractureBox"><div class="muted">等待断口分析…</div></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>最近任务</h2></div>
+        <div id="historyBox"><div class="muted">暂无历史任务</div></div>
+      </section>
+    </aside>
+
+    <main id="stage">
+      <canvas id="canvas"></canvas>
+      <div class="hud-top">
+        <div class="title" id="title">等待 3D 拼合结果…</div>
+        <div class="subtitle" id="subtitle">手机端完成分析后，这里会自动加载拼合模型并播放吸附动画</div>
+        <div class="chips" id="chips"></div>
+      </div>
+      <div class="hud-status" id="status"></div>
+      <div class="empty" id="empty">
+        <div class="empty-title" id="emptyTitle">等待手机端开始任务</div>
+        <div class="empty-sub" id="emptySub">打开 ShizhuiApp → 采集碎片 → 开始分析；<br>板端地址填本机局域网地址 <code id="lanUrl">http://&lt;电脑IP&gt;:8080</code></div>
+      </div>
+      <div class="toolbar">
+        <button id="btnRotate" class="on" title="空格">自动旋转：开</button>
+        <button id="btnMatch" class="on" title="显示/隐藏匹配线与接触带">匹配线：开</button>
+        <button id="btnReplay" title="R">重播吸附</button>
+        <button id="btnSound" class="on">音效：开</button>
+        <button id="btnSection">剖面图</button>
+        <button id="btnReset">复位视角</button>
+        <button id="btnFull2">全屏</button>
+      </div>
+      <div class="hint">拖动旋转 · 滚轮缩放 · 右键平移</div>
+      <div class="section-box" id="sectionBox">
+        <img id="sectionImg" alt="配准剖面示意图">
+        <div class="section-cap" id="sectionCap">配准剖面</div>
+      </div>
+      <div class="error" id="error"></div>
+    </main>
+
+    <aside id="right">
+      <section class="panel">
+        <div class="panel-head"><h2>配准结论</h2><span class="pill" id="confPill">—</span></div>
+        <div class="verdict" id="verdict">等待分析结果…</div>
+        <div class="metric-grid" id="metricGrid"></div>
+        <div id="bars"></div>
+        <div class="note">综合 = 0.65 × 形 + 0.30 × 纹 + 0.05 × 文；缺项权重转给形；置信分 ≥0.80 高 / ≥0.50 中。</div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>候选碎片 Top-3</h2></div>
+        <div id="candList" class="cand-list"><div class="muted">等待板端 /match 返回候选…</div></div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '/vendor/jsm/loaders/GLTFLoader.js';
+import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, digits = 2) => (v === null || v === undefined || isNaN(Number(v))) ? '—' : Number(v).toFixed(digits);
+const pct = (v) => (v === null || v === undefined || isNaN(Number(v))) ? '—' : (Number(v) * 100).toFixed(1) + '%';
+const pieceNames = {};
+
+/* ---------------- three.js setup ---------------- */
+const canvas = $('canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, 1, 0.01, 100);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3546, 0.9));
+
+const key = new THREE.DirectionalLight(0xfff0dd, 1.9);
+key.position.set(2.5, 4.5, 3.5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.bias = -0.0005;
+scene.add(key);
+scene.add(key.target);
+
+const fill = new THREE.DirectionalLight(0x8fb8ff, 0.4);
+fill.position.set(-3, 1.5, -2);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0xffc98a, 0.35);
+rim.position.set(0, 2, -4);
+scene.add(rim);
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = true;
+controls.minPolarAngle = 0.05;
+controls.maxPolarAngle = Math.PI - 0.05;
+controls.rotateSpeed = 0.9;
+controls.zoomSpeed = 0.9;
+
+const pivot = new THREE.Group();
+scene.add(pivot);
+
+const loader = new GLTFLoader();
+const RESET_DIR = new THREE.Vector3(0.55, 0.58, 1.0).normalize();
+
+let snapshot = null;
+let selectedPiece = '';
+let selectedCand = null;
+let selectedKey = '';
+let loadedKey = '';
+let lastAutoKey = '';
+let currentRoot = null;
+let currentNodes = { match: null, contact: null };
+let mixer = null;
+let snapAction = null;
+let floorGroup = null;
+let lastFitDist = 1;
+let loadSeq = 0;
+let autoRotate = true;
+let matchVisible = true;
+let soundOn = true;
+let sectionVisible = false;
+
+const audio = new Audio('/audio/snap.wav');
+audio.preload = 'auto';
+audio.volume = 0.65;
+
+function playSound() {
+  if (!soundOn) return;
+  try {
+    audio.currentTime = 0;
+    const p = audio.play();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------------- UI helpers ---------------- */
+const statusEl = $('status');
+let statusTimer = 0;
+function setStatus(text, ok = false, hold = 0) {
+  clearTimeout(statusTimer);
+  statusEl.textContent = text;
+  statusEl.className = 'hud-status show' + (ok ? ' ok' : '');
+  if (hold > 0) statusTimer = setTimeout(() => statusEl.classList.remove('show'), hold);
+}
+function hideStatus() {
+  clearTimeout(statusTimer);
+  statusEl.classList.remove('show');
+}
+function showError(msg) {
+  const el = $('error');
+  el.textContent = msg;
+  el.style.display = 'block';
+}
+function hideError() { $('error').style.display = 'none'; }
+function confLabel(score) {
+  if (score >= 0.8) return '高';
+  if (score >= 0.5) return '中';
+  return '低';
+}
+function scoreClass(score) {
+  if (score >= 0.8) return 's-high';
+  if (score >= 0.5) return 's-mid';
+  return 's-low';
+}
+function barHtml(label, value, color) {
+  const w = (value === null || value === undefined) ? 0 : Math.max(0, Math.min(1, Number(value))) * 100;
+  return '<div class="bar-row"><div class="bar-label">' + esc(label) + '</div>' +
+    '<div class="bar-track"><div class="bar-fill" style="width:' + w.toFixed(1) + '%;background:' + color + '"></div></div>' +
+    '<div class="bar-val">' + (value === null || value === undefined ? '—' : Number(value).toFixed(2)) + '</div></div>';
+}
+function fmtTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function kv(k, v, mono) {
+  return '<div class="kv-row"><span class="kv-k">' + esc(k) + '</span><span class="kv-v' + (mono ? ' mono' : '') + '">' + esc(v) + '</span></div>';
+}
+function stageLabel(live) {
+  const s = live.stage;
+  const labels = { quality: '采集中', upload: '上传中', fracture: '断口分析', match: '智能匹配', report: '生成报告' };
+  if (live.steps && live.steps.report && live.steps.report.status === 'ok') return '已完成';
+  return labels[s] || '等待中';
+}
+function hasAllDone(live) {
+  return ['quality', 'upload', 'fracture', 'match', 'report'].every((k) => live.steps[k] && live.steps[k].status === 'ok');
+}
+
+/* ---------------- scene cleanup ---------------- */
+function disposeObject(obj) {
+  if (!obj) return;
+  obj.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (m.map && m.map.dispose) m.map.dispose();
+        if (m.dispose) m.dispose();
+      }
+    }
+  });
+}
+function clearModel() {
+  if (mixer) {
+    try { mixer.stopAllAction(); mixer.uncacheRoot(currentRoot); } catch (e) { /* ignore */ }
+    mixer = null;
+  }
+  snapAction = null;
+  currentNodes = { match: null, contact: null };
+  if (currentRoot) {
+    pivot.remove(currentRoot);
+    disposeObject(currentRoot);
+    currentRoot = null;
+  }
+  if (floorGroup) {
+    scene.remove(floorGroup);
+    disposeObject(floorGroup);
+    floorGroup = null;
+  }
+  pivot.rotation.set(0, 0, 0);
+}
+function buildFloor(box, center, radius) {
+  floorGroup = new THREE.Group();
+  const y = box.min.y - center.y - radius * 0.035;
+  const grid = new THREE.GridHelper(radius * 8, 24, 0x35506e, 0x1b2a3c);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.42;
+  grid.position.y = y;
+  floorGroup.add(grid);
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(radius * 7, radius * 7),
+    new THREE.ShadowMaterial({ opacity: 0.3 })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = y - 0.001;
+  shadow.receiveShadow = true;
+  floorGroup.add(shadow);
+  scene.add(floorGroup);
+}
+function frameCamera(radius) {
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * Math.max(camera.aspect, 0.3));
+  const fitH = radius / Math.sin(vFov / 2);
+  const fitW = radius / Math.sin(hFov / 2);
+  const dist = Math.max(fitH, fitW) * 1.32;
+  lastFitDist = dist;
+  camera.position.copy(RESET_DIR).multiplyScalar(dist);
+  camera.near = Math.max(radius / 500, 0.001);
+  camera.far = radius * 200;
+  camera.updateProjectionMatrix();
+  controls.target.set(0, 0, 0);
+  controls.minDistance = radius * 0.55;
+  controls.maxDistance = radius * 12;
+  controls.update();
+  key.shadow.camera.left = -radius * 2.5;
+  key.shadow.camera.right = radius * 2.5;
+  key.shadow.camera.top = radius * 2.5;
+  key.shadow.camera.bottom = -radius * 2.5;
+  key.shadow.camera.near = 0.01;
+  key.shadow.camera.far = radius * 20;
+  key.shadow.camera.updateProjectionMatrix();
+}
+function applyMatch() {
+  try {
+    if (currentNodes.match) currentNodes.match.visible = matchVisible;
+    if (currentNodes.contact) currentNodes.contact.visible = matchVisible;
+  } catch (e) { /* ignore */ }
+}
+function playSnap(withSound = true) {
+  if (withSound) playSound();
+  if (!snapAction) {
+    setStatus('已就位 ✓', true, 1600);
+    return;
+  }
+  try {
+    snapAction.reset();
+    snapAction.play();
+  } catch (e) { /* ignore */ }
+  setStatus('吸附动画播放中…');
+}
+async function loadModel(url, meta) {
+  const seq = ++loadSeq;
+  hideStatus();
+  hideError();
+  setStatus('加载模型…');
+  clearModel();
+  try {
+    const gltf = await loader.loadAsync(url);
+    if (seq !== loadSeq) {
+      disposeObject(gltf.scene);
+      return;
+    }
+    const root = gltf.scene;
+    root.traverse((o) => {
+      if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; }
+    });
+    pivot.add(root);
+    currentRoot = root;
+    const box = new THREE.Box3().setFromObject(root);
+    const center = box.getCenter(new THREE.Vector3());
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const radius = Math.max(sphere.radius, 0.01);
+    root.position.sub(center);
+    buildFloor(box, center, radius);
+    frameCamera(radius);
+    currentNodes.match = root.getObjectByName((meta && meta.match_node) || 'match_lines');
+    currentNodes.contact = root.getObjectByName((meta && meta.contact_node) || 'contact_patch');
+    applyMatch();
+    const clips = gltf.animations || [];
+    if (clips.length > 0) {
+      mixer = new THREE.AnimationMixer(root);
+      const wanted = (meta && meta.snap_anim) || 'snap';
+      const clip = clips.find((c) => c.name === wanted) || clips[0];
+      snapAction = mixer.clipAction(clip);
+      snapAction.setLoop(THREE.LoopOnce, 1);
+      snapAction.clampWhenFinished = true;
+      mixer.addEventListener('finished', (e) => {
+        if (snapAction && e.action === snapAction) setStatus('已吸附 ✓', true, 2200);
+      });
+      playSnap(false);
+    } else {
+      setStatus('模型无吸附动画 · 拖动旋转查看', true, 2400);
+    }
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    console.error(e);
+    setStatus('模型加载失败');
+    showError('模型加载失败：' + (e && e.message ? e.message : e) + '（' + url + '）');
+  }
+}
+
+/* ---------------- selection / HUD ---------------- */
+function markActive(key) {
+  document.querySelectorAll('#candList .cand').forEach((el) => {
+    el.classList.toggle('active', el.dataset.key === key);
+  });
+}
+function setSection(pieceId, cand) {
+  if (cand && cand.section_img) {
+    $('sectionImg').src = '/assets/' + cand.section_img;
+    $('sectionCap').textContent = pieceId + ' × ' + cand.piece_id + ' · 断口配准剖面（演示示意）';
+  } else {
+    $('sectionImg').removeAttribute('src');
+    $('sectionCap').textContent = '暂无剖面图';
+  }
+}
+function updateHud(pieceId, cand) {
+  if (!cand) {
+    $('title').textContent = '等待 3D 拼合结果…';
+    $('subtitle').textContent = '手机端完成分析后，这里会自动加载拼合模型并播放吸附动画';
+    $('chips').innerHTML = '';
+    return;
+  }
+  const candName = pieceNames[cand.piece_id] ? ' · ' + pieceNames[cand.piece_id] : '';
+  $('title').textContent = pieceId + ' × ' + cand.piece_id + '  拼合结果';
+  $('subtitle').textContent = (pieceNames[pieceId] || pieceId) + candName +
+    ' · 综合置信度 ' + pct(cand.score) + ' · RMSE ' + fmt(cand.rmse_mm) + ' mm · 接触面积比 ' + fmt(cand.contact_ratio);
+  $('chips').innerHTML =
+    '<div class="chip">等级 ' + confLabel(cand.score) + '</div>' +
+    '<div class="chip">形 ' + fmt(cand.shape) + '</div>' +
+    '<div class="chip">纹 ' + fmt(cand.pattern) + '</div>' +
+    '<div class="chip">文 ' + fmt(cand.text) + '</div>';
+}
+function selectCandidate(pieceId, cand, isAuto) {
+  if (!pieceId || !cand) return;
+  selectedPiece = pieceId;
+  selectedCand = cand;
+  selectedKey = pieceId + '-' + cand.piece_id;
+  const url = cand.pair_glb ? '/' + cand.pair_glb : '/models/piece.glb';
+  const needLoad = loadedKey !== selectedKey;
+  if (needLoad) {
+    loadedKey = selectedKey;
+    loadModel(url, cand);
+  } else if (isAuto) {
+    setTimeout(() => playSnap(true), 80);
+  }
+  setSection(pieceId, cand);
+  updateHud(pieceId, cand);
+  markActive(selectedKey);
+  renderConclusion(pieceId, snapshot && snapshot.live ? snapshot.live.candidates : []);
+  $('empty').style.display = 'none';
+}
+function renderConclusion(pieceId, cands) {
+  const list = cands || [];
+  let cand = null;
+  if (selectedCand) {
+    cand = list.find((c) => c.piece_id === selectedCand.piece_id) || null;
+  }
+  if (!cand) cand = list[0] || null;
+  if (!cand) {
+    $('confPill').textContent = '—';
+    $('verdict').textContent = '等待分析结果…';
+    $('metricGrid').innerHTML = '';
+    $('bars').innerHTML = '';
+    return;
+  }
+  const score = Number(cand.score || 0);
+  const lvl = confLabel(score);
+  $('confPill').textContent = '置信度 ' + pct(score) + ' · ' + lvl;
+  const top = list[0];
+  const isTop = top && top.piece_id === cand.piece_id;
+  const advice = score >= 0.8 ? '建议复核后缀合' : (score >= 0.5 ? '需人工复核' : '证据不足，谨慎采纳');
+  $('verdict').innerHTML =
+    '<b>' + esc(pieceId) + ' 最可能与 ' + esc(top ? top.piece_id : cand.piece_id) + ' 缀合</b>' +
+    '综合置信度 ' + pct(score) + '（' + lvl + '）· ' + advice +
+    (isTop ? '' : ' · 当前查看第 ' + esc(cand.rank || '') + ' 名候选 ' + esc(cand.piece_id));
+  $('metricGrid').innerHTML =
+    '<div class="metric"><div class="k">综合置信度</div><div class="v ' + scoreClass(score) + '">' + pct(score) + '</div></div>' +
+    '<div class="metric"><div class="k">等级</div><div class="v">' + lvl + '</div></div>' +
+    '<div class="metric"><div class="k">RMSE</div><div class="v">' + fmt(cand.rmse_mm) + '<small>mm</small></div></div>' +
+    '<div class="metric"><div class="k">接触面积比</div><div class="v">' + fmt(cand.contact_ratio) + '</div></div>';
+  $('bars').innerHTML =
+    barHtml('形', cand.shape, '#4C8DFF') +
+    barHtml('纹', cand.pattern, '#34C08A') +
+    barHtml('文', cand.text, '#B07CF5');
+}
+
+/* ---------------- panels ---------------- */
+function stepDetail(key, step) {
+  if (!step || step.status === 'wait') return '等待';
+  if (step.status === 'run') return key === 'report' ? '生成 PDF 中…' : '板端处理中…';
+  const d = step.data || {};
+  if (step.status === 'fail') return (d && d.error) ? String(d.error) : '失败';
+  if (key === 'quality') {
+    if (d.pass === false) return '未通过：' + (d.reason || '') + (d.suggestion ? ' ' + d.suggestion : '');
+    return '通过 · ' + (d.n_frames !== undefined ? d.n_frames + ' 帧' : '') +
+      (d.request_bytes ? ' · 输入 ' + (d.request_bytes / 1024).toFixed(0) + ' KB' : '');
+  }
+  if (key === 'upload') {
+    return (d.piece_id || '') + ' 已上传' + (d.meta ? ' · ' + (d.meta.n_frames || '—') + ' 帧' : '');
+  }
+  if (key === 'fracture') {
+    return '断口 ' + fmt(d.fracture_area_mm2, 1) + ' mm² · IoU ' + fmt(d.iou_est) +
+      ' · 边界 ' + (d.boundary_points !== undefined ? d.boundary_points : '—') + ' 点';
+  }
+  if (key === 'match') {
+    const cs = d.candidates || [];
+    const t = cs[0];
+    return t ? 'Top1 ' + t.piece_id + ' · ' + pct(t.score) + ' · 耗时 ' + (d.elapsed_ms || 0) + ' ms' : '候选为空';
+  }
+  if (key === 'report') {
+    return d.bytes ? 'PDF ' + (d.bytes / 1024 / 1024).toFixed(2) + ' MB · 已缓存' : '报告已就绪';
+  }
+  return '';
+}
+function renderJob(live) {
+  const defs = [
+    ['quality', '① 采集质检'],
+    ['upload', '② 碎片上传'],
+    ['fracture', '③ 断口分析'],
+    ['match', '④ 智能匹配'],
+    ['report', '⑤ 生成报告']
+  ];
+  $('steps').innerHTML = defs.map(([k, title]) => {
+    const s = live.steps && live.steps[k] ? live.steps[k] : { status: 'wait' };
+    const ico = s.status === 'ok' ? '✓' : (s.status === 'fail' ? '✗' : (s.status === 'run' ? '…' : '○'));
+    return '<div class="step ' + esc(s.status) + '"><div class="step-ico">' + ico + '</div>' +
+      '<div class="step-body"><div class="step-title">' + esc(title) + '<time>' + esc(fmtTime(s.at)) + '</time></div>' +
+      '<div class="step-detail">' + esc(stepDetail(k, s)) + '</div></div></div>';
+  }).join('');
+  const done = Number(live.progress || 0);
+  $('progressFill').style.width = (done / 5 * 100) + '%';
+  $('stagePill').textContent = stageLabel(live);
+  $('jobMeta').innerHTML = live.id
+    ? '任务 <b>' + esc(live.id) + '</b> · 碎片 <b>' + esc(live.piece_id || '—') + '</b>' +
+      (live.piece_name ? ' ' + esc(live.piece_name) : '') +
+      '<br>开始 ' + esc(fmtTime(live.started_at)) + ' · 更新 ' + esc(fmtTime(live.updated_at))
+    : '等待手机端发起任务…';
+}
+function renderCapture(live) {
+  const meta = live.meta;
+  const q = live.steps && live.steps.quality ? live.steps.quality.data : null;
+  if (!meta && !q) {
+    $('qcPill').textContent = '—';
+    $('captureBox').innerHTML = '<div class="muted">等待手机端采集质检…</div>';
+    return;
+  }
+  const mq = meta && meta.quality ? meta.quality : {};
+  const passed = q && q.pass === false ? false : (q ? q.pass !== false : (mq.pass !== false));
+  $('qcPill').textContent = passed ? '质检通过' : '质检未通过';
+  $('qcPill').style.color = passed ? '#7fe3ae' : '#ffb3b8';
+  const rows = [];
+  if (q && q.n_frames !== undefined || (meta && meta.n_frames !== undefined)) {
+    rows.push(kv('帧数', (meta && meta.n_frames !== undefined ? meta.n_frames : q.n_frames) + ' 帧'));
+  }
+  if (mq.lap_var_median !== undefined) rows.push(kv('清晰度中位', fmt(mq.lap_var_median, 1)));
+  if (mq.overexp_ratio !== undefined) rows.push(kv('过曝占比', (Number(mq.overexp_ratio) * 100).toFixed(2) + '%'));
+  if (mq.coverage_deg !== undefined) rows.push(kv('覆盖角度', fmt(mq.coverage_deg, 0) + '°'));
+  if (meta) {
+    if (meta.capture_mode !== undefined) rows.push(kv('拍摄模式', meta.capture_mode === 'quick' ? '快速（零门槛）' : '精细（可换算 mm）'));
+    if (meta.scale_source !== undefined) rows.push(kv('尺度来源', meta.scale_source));
+    if (meta.thickness_mm !== undefined) rows.push(kv('碎片厚度', fmt(meta.thickness_mm, 1) + ' mm'));
+    if (meta.max_chord_mm !== undefined) rows.push(kv('最大弦长', fmt(meta.max_chord_mm, 1) + ' mm'));
+    if (meta.reference !== undefined && meta.reference !== '') rows.push(kv('参考物', meta.reference));
+    if (meta.shot_date) rows.push(kv('拍摄日期', meta.shot_date));
+    if (meta.operator) rows.push(kv('操作员', meta.operator));
+    if (meta.notes) rows.push(kv('备注', meta.notes));
+  }
+  $('captureBox').innerHTML = rows.length ? rows.join('') : '<div class="muted">暂无采集字段</div>';
+}
+function renderFracture(live) {
+  const s = live.steps && live.steps.fracture ? live.steps.fracture : null;
+  if (!s || s.status === 'wait' || !s.data) {
+    $('fractureBox').innerHTML = '<div class="muted">等待断口分析…</div>';
+    return;
+  }
+  const d = s.data;
+  $('fractureBox').innerHTML =
+    kv('断口面积', fmt(d.fracture_area_mm2, 1) + ' mm²') +
+    kv('IoU 估计', fmt(d.iou_est)) +
+    kv('边界点数', d.boundary_points !== undefined ? d.boundary_points : '—') +
+    kv('结果路径', d.path || '—', true);
+}
+function renderCandidates(pieceId, cands) {
+  const list = cands || [];
+  if (!list.length) {
+    $('candList').innerHTML = '<div class="muted">等待板端 /match 返回候选…</div>';
+    return;
+  }
+  $('candList').innerHTML = list.map((c) => {
+    const k = pieceId + '-' + c.piece_id;
+    return '<button class="cand" data-key="' + esc(k) + '" data-cand="' + esc(c.piece_id) + '">' +
+      '<div class="cand-top"><span class="cand-name">#' + esc(c.rank) + ' ' + esc(c.piece_id) +
+      '<span class="cand-sub">' + esc(pieceNames[c.piece_id] || '未登记') + '</span></span>' +
+      '<span class="cand-score ' + scoreClass(c.score) + '">' + pct(c.score) + '</span></div>' +
+      '<div class="cand-meta"><span>RMSE ' + fmt(c.rmse_mm) + ' mm</span><span>接触 ' + fmt(c.contact_ratio) + '</span></div>' +
+      barHtml('形', c.shape, '#4C8DFF') + barHtml('纹', c.pattern, '#34C08A') + barHtml('文', c.text, '#B07CF5') +
+      '</button>';
+  }).join('');
+  markActive(selectedKey);
+}
+function renderHistory(list) {
+  if (!list || !list.length) {
+    $('historyBox').innerHTML = '<div class="muted">暂无历史任务</div>';
+    return;
+  }
+  $('historyBox').innerHTML = list.map((h) => {
+    return '<div class="hist-row"><span><b>' + esc(h.piece_id || '—') + ' × ' + esc(h.top_piece_id || '—') +
+      '</b> <time>' + esc(fmtTime(h.at)) + '</time></span><span class="hs">' + pct(h.top_score) + '</span></div>';
+  }).join('');
+}
+
+/* ---------------- snapshot handling ---------------- */
+function applySnapshot(data) {
+  if (!data || !data.live) return;
+  snapshot = data;
+  const live = data.live;
+  const pieceId = live.piece_id || '';
+  const cands = live.candidates || [];
+  renderJob(live);
+  renderCapture(live);
+  renderFracture(live);
+  renderCandidates(pieceId, cands);
+  renderHistory(data.history || []);
+
+  if (cands.length > 0 && pieceId) {
+    const matchAt = live.steps && live.steps.match ? (live.steps.match.at || '') : '';
+    const autoKey = (live.id || '') + '|' + matchAt;
+    if (autoKey !== lastAutoKey) {
+      lastAutoKey = autoKey;
+      selectCandidate(pieceId, cands[0], true);
+    } else if (!selectedCand || selectedPiece !== pieceId || !cands.some((c) => c.piece_id === selectedCand.piece_id)) {
+      selectCandidate(pieceId, cands[0], false);
+    } else {
+      updateHud(pieceId, selectedCand);
+      renderConclusion(pieceId, cands);
+      markActive(selectedKey);
+    }
+    $('empty').style.display = 'none';
+  } else {
+    lastAutoKey = '';
+    if (selectedCand || currentRoot) {
+      selectedCand = null;
+      selectedKey = '';
+      loadedKey = '';
+      clearModel();
+      updateHud('', null);
+      setSection('', null);
+      renderConclusion('', null);
+    }
+    const working = live.id && ['quality', 'upload', 'fracture'].indexOf(live.stage) >= 0;
+    $('emptyTitle').textContent = working ? '手机端任务进行中…' : '等待手机端开始任务';
+    $('emptySub').innerHTML = working
+      ? '当前阶段：' + esc(stageLabel(live)) + ' · 完成后这里自动显示 3D 拼合结果'
+      : '打开 ShizhuiApp → 采集碎片 → 开始分析；<br>板端地址填本机局域网地址 <code id="lanUrl">http://&lt;电脑IP&gt;:' + esc(String(location.port || 8080)) + '</code>';
+    $('empty').style.display = 'flex';
+  }
+}
+
+/* ---------------- connection ---------------- */
+const connEl = $('conn');
+let sseOpen = false;
+let lastPollOk = false;
+function setConn() {
+  let cls = 'conn';
+  let text = '连接中…';
+  if (sseOpen) { cls += ' ok'; text = '实时连接中'; }
+  else if (lastPollOk) { cls += ' poll'; text = '轮询刷新中'; }
+  else { cls += ' bad'; text = '连接断开'; }
+  connEl.className = cls;
+  $('connText').textContent = text;
+}
+async function pollLive() {
+  try {
+    const res = await fetch('/api/live', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    applySnapshot(await res.json());
+    lastPollOk = true;
+  } catch (e) {
+    lastPollOk = false;
+  }
+  setConn();
+}
+function connectEvents() {
+  try {
+    const es = new EventSource('/events');
+    es.onopen = () => { sseOpen = true; setConn(); };
+    es.addEventListener('live', (ev) => {
+      try {
+        applySnapshot(JSON.parse(ev.data));
+        lastPollOk = true;
+        setConn();
+      } catch (e) { /* ignore bad frame */ }
+    });
+    es.onerror = () => { sseOpen = false; setConn(); };
+  } catch (e) { sseOpen = false; setConn(); }
+}
+
+/* ---------------- controls ---------------- */
+function toggleRotate() {
+  autoRotate = !autoRotate;
+  $('btnRotate').textContent = '自动旋转：' + (autoRotate ? '开' : '关');
+  $('btnRotate').classList.toggle('on', autoRotate);
+}
+function toggleMatch() {
+  matchVisible = !matchVisible;
+  $('btnMatch').textContent = '匹配线：' + (matchVisible ? '开' : '关');
+  $('btnMatch').classList.toggle('on', matchVisible);
+  applyMatch();
+}
+function toggleSound() {
+  soundOn = !soundOn;
+  $('btnSound').textContent = '音效：' + (soundOn ? '开' : '关');
+  $('btnSound').classList.toggle('on', soundOn);
+}
+function toggleSection() {
+  sectionVisible = !sectionVisible;
+  $('btnSection').classList.toggle('on', sectionVisible);
+  $('sectionBox').classList.toggle('show', sectionVisible);
+}
+function resetView() {
+  pivot.rotation.y = 0;
+  camera.position.copy(RESET_DIR).multiplyScalar(lastFitDist);
+  controls.target.set(0, 0, 0);
+  controls.update();
+}
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $('stage').requestFullscreen();
+  } catch (e) { /* ignore */ }
+}
+$('btnRotate').addEventListener('click', toggleRotate);
+$('btnMatch').addEventListener('click', toggleMatch);
+$('btnReplay').addEventListener('click', () => playSnap(true));
+$('btnSound').addEventListener('click', toggleSound);
+$('btnSection').addEventListener('click', toggleSection);
+$('btnReset').addEventListener('click', resetView);
+$('btnFull').addEventListener('click', toggleFullscreen);
+$('btnFull2').addEventListener('click', toggleFullscreen);
+$('candList').addEventListener('click', (e) => {
+  const btn = e.target.closest ? e.target.closest('.cand') : null;
+  if (!btn || !snapshot || !snapshot.live) return;
+  const pieceId = snapshot.live.piece_id;
+  const cand = (snapshot.live.candidates || []).find((c) => c.piece_id === btn.dataset.cand);
+  if (cand) selectCandidate(pieceId, cand, false);
+});
+
+document.addEventListener('fullscreenchange', () => {
+  $('btnFull').textContent = document.fullscreenElement ? '退出全屏' : '全屏';
+  $('btnFull').classList.toggle('on', !!document.fullscreenElement);
+  requestAnimationFrame(resize);
+});
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Space') { e.preventDefault(); toggleRotate(); }
+  else if (e.key === 'r' || e.key === 'R') { playSnap(true); }
+});
+
+/* ---------------- clock ---------------- */
+function tickClock() {
+  $('clock').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}
+setInterval(tickClock, 1000);
+tickClock();
+
+/* ---------------- loop / resize ---------------- */
+function resize() {
+  const w = canvas.clientWidth || 1;
+  const h = canvas.clientHeight || 1;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(canvas);
+resize();
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (mixer) mixer.update(dt);
+  if (autoRotate && currentRoot) pivot.rotation.y += dt * 0.55;
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ---------------- boot ---------------- */
+(async function boot() {
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (res.ok) {
+      const st = await res.json();
+      for (const p of (st.pieces || [])) pieceNames[p.id] = p.name || '';
+    }
+  } catch (e) { /* ignore */ }
+  if (new URLSearchParams(location.search).get('noss') === '1') {
+    lastPollOk = true;
+  } else {
+    connectEvents();
+  }
+  await pollLive();
+  setInterval(pollLive, 4000);
+})();
+</script>
+</body>
+</html>
