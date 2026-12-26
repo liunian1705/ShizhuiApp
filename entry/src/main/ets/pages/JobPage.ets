@@ -733,11 +733,11 @@ struct JobPage {
         : '方案 B：上传 1 个新碎片视频，在下方选定的数据库里匹配你预先导入的碎片模型。')
         .fontSize(10)
         .fontColor('#8A8F99')
-      Text('说明：未选择文件时使用占位文件（联调模式）；真实板端会严格质检，请选真实视频与基准卡')
+      Text('说明：必须选择真实视频（不使用占位素材）；视频画面中请出现 40mm ArUco 基准卡，电脑重建时用于换算真实毫米尺度')
         .fontSize(10)
         .fontColor('#B9BEC7')
       Text(this.mode === 'quick'
-        ? '当前：快速模式（scale_source=none，板端按无尺度匹配）'
+        ? '当前：快速模式（scale_source=none；电脑重建末尾仍会自动做 ArUco 尺度换算，视频里需出现基准卡）'
         : `当前：精细模式（scale_source=${this.scaleSource}${this.scaleValue > 0 ? '，' + this.scaleValue.toFixed(1) + ' mm' : ''}）`)
         .fontSize(10)
         .fontColor('#8A8F99')
@@ -781,7 +781,7 @@ struct JobPage {
           Text('采集视频')
             .fontSize(12)
             .fontColor('#1B1F26')
-          Text(this.videoNameOf(slot).length > 0 ? this.videoNameOf(slot) : '未选择（占位）')
+          Text(this.videoNameOf(slot).length > 0 ? this.videoNameOf(slot) : '未选择')
             .fontSize(11)
             .fontColor(this.videoNameOf(slot).length > 0 ? '#2E9E6B' : '#8A8F99')
         }
@@ -818,7 +818,7 @@ struct JobPage {
           Text('基准卡照片')
             .fontSize(13)
             .fontColor('#1B1F26')
-          Text(this.cardName.length > 0 ? this.cardName : '未选择（占位）')
+          Text(this.cardName.length > 0 ? this.cardName : '未选择')
             .fontSize(11)
             .fontColor(this.cardName.length > 0 ? '#2E9E6B' : '#8A8F99')
         }

@@ -1,6 +1,6 @@
 /**
  * 候选页：3D 碎片 + Top-3 候选（形/纹/文分数条、RMSE、接触面积）
- * 数据源：演示数据（rawfile）或板端 POST /match，失败自动回落
+ * 数据源：板端 POST /match（板端链路失败不会回落到演示数据）；只有显式 source=MOCK 才读取 rawfile 示例
  * 对应《实施指南》9.2 ③ 候选页
  */
 import { router, display } from '@kit.ArkUI';
@@ -205,9 +205,9 @@ struct ResultPage {
           }
         }
       } catch (e) {
-        this.source = 'MOCK';
-        this.loadMock();
-        this.hint = `板端未连接（${(e as Error).message}），已切换到演示数据`;
+        // 板端链路必须展示真实结果：失败时保持 BOARD 来源并清空候选，绝不回落到演示数据
+        this.result = { piece_id: this.pieceId, generated_at: '', elapsed_ms: 0, candidates: [] };
+        this.hint = `板端匹配失败：${(e as Error).message}（未加载演示数据）`;
       }
       this.autoSelect();
       this.loading = false;
