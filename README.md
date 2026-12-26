@@ -82,6 +82,36 @@ $env:PYTHON="python"          # 可选：指定 Python 路径
 node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 ```
 
+## 接入真实板端算法（电脑重建 + 板端分析 + 电脑大屏）
+
+`board/code/` 是已并入仓库的板端算法服务（RK3588），采用推荐架构：
+
+- **电脑负责重建**：手机上传视频后，桥接服务在电脑上用 `board/code/recon/`（COLMAP CLI + Open3D）从视频重建 GLB + 点云；
+  COLMAP 不迁移到 RK3588。
+- **板端负责分析**：板端 `board/code/match/server.py` 做质检、断口分割、匹配、报告；匹配层支持
+  `single / pair / library` 三种模式，`pair` 只比两片并输出两片对齐后的 `pair_glb` + `T`。
+- **电脑端负责实时展示**：桥接服务 `tools/mock-server.js` 把每一步数据落进实时任务并通过 SSE 推给 `/live`，
+  3D 拼合模型和剖面图经 `/assets/` 代理到大屏。
+
+启动（详见 [board/README.md](board/README.md)）：
+
+```powershell
+# 1) 板端（RK3588，端口 8080）
+pip install -r board/requirements-board.txt
+python board/code/match/server.py 8080
+
+# 2) 电脑桥接 + 大屏（端口 8090）
+pip install -r board/requirements-pc.txt      # 另需安装 COLMAP，可设 COLMAP_EXE
+$env:BOARD_URL  = 'http://127.0.0.1:8080'
+$env:SHIZHUI_RECON = 'auto'                   # auto | off | require
+node tools/mock-server.js 8090
+```
+
+- 手机 App 板端地址填 **电脑局域网 IP:8090**（经桥接，电脑大屏实时可见）；直连板端 8080 则电脑大屏收不到数据。
+- 电脑浏览器打开 `http://localhost:8090/live` 看实时分析数据与 3D 拼合结果。
+- 没装 COLMAP/Open3D 时，`auto` 模式会回退为上传 App 携带的 GLB（接口全链路仍可演示）；`require` 模式会直接报错。
+- 双模式：任务页选择「双片互拼」上传两段视频（`mode=pair`），或选择「库内比对」+ 自建数据库上传一段视频（`mode=library`，桥接会先把库内 GLB 同步到板端做断口分割）。
+
 ## 目录结构
 
 ```
@@ -117,6 +147,7 @@ node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
 ├── tools/web/live.html          大屏实时监测页（SSE 实时接收板端数据 + 3D 拼合结果）
 ├── tools/report/report_pdf.py   建议书 PDF 生成器（Pillow 画 A4 八页）
 ├── tools/mock-reports/          样例 PDF、meta 与调试用 PNG
+├── board/                       板端算法（已并入：code/ 板端+电脑重建+报告，README.md 说明）
 ├── docs/                        环境搭建、Git 使用说明
 ├── scripts/check-env.ps1        本地环境自检
 └── build-profile.json5 / hvigorfile.ts / hvigor/
@@ -231,8 +262,9 @@ CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 
 - 建议书的「纹理带展开图」仍是占位（板端尚未输出该图）；报告页只做预览与系统分享，未做本地另存为 PDF
 - 设备没有 PDF Kit 时，报告页不再崩溃：会自动降级为缓存提示，并可用「浏览器」直接打开板端 `/report/pdf`；分享依赖系统有 PDF 接收方
 - 分布式流转（手机 → 平板）未实现
-- 「我的数据库」与库内比对目前由电脑演示服务（`tools/mock-libraries/`）持久化并把关；真实板端需按上表接口实现，板端 `/match` 的 `library` 模式需要用库中碎片做真实匹配
-- 3D 模型与剖面图均为演示示意，真实数据由板端提供；`rawfile/models/pairs/*.glb` 与 `rawfile/audio/snap.wav` 由 `tools/make_demo_assets.py` 从 `piece.glb` 程序化切分生成，仅用于演示
+- 「我的数据库」由电脑桥接服务（`tools/mock-libraries/`）持久化；导入的 GLB 会同步到板端 `/piece/upload` + `/fracture` 后才能参与板端 `library` 模式真实匹配，删除/改名暂未同步板端
+- 真实板端匹配需要 `board/requirements-board.txt` 依赖；电脑端重建需要 COLMAP + Open3D（`board/requirements-pc.txt`）；手机端 `PairViewer` 目前仍只加载 rawfile 模型，板端 `pair_glb` 主要在电脑大屏 `/live`、`/3d` 展示
+- 3D 模型与剖面图在演示模式下为示意；`rawfile/models/pairs/*.glb` 与 `rawfile/audio/snap.wav` 由 `tools/make_demo_assets.py` 从 `piece.glb` 程序化切分生成，仅用于演示
 
 ## 许可证
 

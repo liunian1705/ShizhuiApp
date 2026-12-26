@@ -402,7 +402,7 @@ struct JobPage {
       const parts: string[] = [];
       for (let i = 0; i < pieces.length; i++) {
         const video: string = this.videoFile(ctx, slots[i]);
-        const q = await ApiClient.quality(this.boardUrl, video, card, this.jobId);
+        const q = await ApiClient.quality(this.boardUrl, video, card, this.jobId, pieces[i]);
         if (!q.pass) {
           throw new Error(`质检未通过（${pieces[i]}）：${q.reason} ${q.suggestion}`);
         }

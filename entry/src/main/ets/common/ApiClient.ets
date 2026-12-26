@@ -40,9 +40,10 @@ export interface FractureResult {
 
 interface FilePart {
   name: string;
-  filename: string;
-  contentType: string;
-  path: string;
+  filename?: string;
+  contentType?: string;
+  path?: string;
+  text?: string;
 }
 
 export class ApiClient {
@@ -67,11 +68,22 @@ export class ApiClient {
     const chunks: Uint8Array[] = [];
     for (let i = 0; i < parts.length; i++) {
       const p: FilePart = parts[i];
-      const head: string = `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="${p.name}"; filename="${p.filename}"\r\n` +
-        `Content-Type: ${p.contentType}\r\n\r\n`;
+      let head: string = '';
+      if (p.text !== undefined) {
+        // 普通文本字段（例如 piece_id），不能带 filename
+        head = `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${p.name}"\r\n\r\n`;
+      } else {
+        head = `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${p.name}"; filename="${p.filename ?? ''}"\r\n` +
+          `Content-Type: ${p.contentType ?? 'application/octet-stream'}\r\n\r\n`;
+      }
       chunks.push(encoder.encodeInto(head));
-      chunks.push(new Uint8Array(ApiClient.readFile(p.path)));
+      if (p.text !== undefined) {
+        chunks.push(encoder.encodeInto(p.text));
+      } else {
+        chunks.push(new Uint8Array(ApiClient.readFile(p.path ?? '')));
+      }
       chunks.push(encoder.encodeInto('\r\n'));
     }
     chunks.push(encoder.encodeInto(`--${boundary}--\r\n`));
@@ -181,13 +193,15 @@ export class ApiClient {
 
   /** ① 质检：失败不进入后续流程 */
   static async quality(baseUrl: string, videoPath: string, cardPath: string,
-    jobId: string = ''): Promise<QualityResult> {
+    jobId: string = '', pieceId: string = ''): Promise<QualityResult> {
     const base: string = normalizeBoardUrl(baseUrl);
     await ApiClient.pingBoard(base);
-    const parts: FilePart[] = [
-      { name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath },
-      { name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath }
-    ];
+    const parts: FilePart[] = [];
+    if (pieceId.length > 0) {
+      parts.push({ name: 'piece_id', text: pieceId });
+    }
+    parts.push({ name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath });
+    parts.push({ name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath });
     const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 180000, jobId);
     return JSON.parse(text) as QualityResult;
   }
@@ -197,10 +211,12 @@ export class ApiClient {
     jobId: string = ''): Promise<UploadResult> {
     const base: string = normalizeBoardUrl(baseUrl);
     const parts: FilePart[] = [
+      { name: 'piece_id', text: pieceId },
       { name: 'model', filename: `${pieceId}.glb`, contentType: 'model/gltf-binary', path: glbPath },
       { name: 'meta.json', filename: 'meta.json', contentType: 'application/json', path: metaPath }
     ];
-    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 180000, jobId);
+    // 电脑桥接可能在这里做 COLMAP 重建，给足等待时间
+    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 600000, jobId);
     return JSON.parse(text) as UploadResult;
   }
 

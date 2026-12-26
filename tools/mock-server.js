@@ -19,7 +19,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const MOCK_DIR = path.join(ROOT, 'entry', 'src', 'main', 'resources', 'rawfile', 'mock');
@@ -237,6 +237,604 @@ function readJsonBody(req) {
     } catch (e) {
       return {};
     }
+  });
+}
+
+/* ======================= 电脑端桥接：App / 大屏 <-> 真实板端 ======================= */
+// 设置环境变量 BOARD_URL（例如 http://127.0.0.1:8080）后启用桥接模式：
+//   App 仍然只连电脑端（本服务）；
+//   电脑端把质检/上传/断口/匹配/报告转发给 RK3588 板端；
+//   上传模型阶段在电脑上跑 COLMAP 重建（board/code/recon），再把 GLB 交给板端分析；
+//   电脑大屏通过 /live 实时接收同一个活任务。
+const BOARD_URL = String(process.env.BOARD_URL || process.env.SHIZHUI_BOARD_URL || '').trim().replace(/\/+$/, '');
+const BRIDGE = BOARD_URL.length > 0;
+const PC_DATA_DIR = process.env.SHIZHUI_PC_DATA
+  ? path.resolve(process.env.SHIZHUI_PC_DATA)
+  : path.join(__dirname, 'pc-data');
+const RECON_MODE = String(process.env.SHIZHUI_RECON || 'auto').toLowerCase(); // auto | off | require
+const RECON_DIR = path.join(ROOT, 'board', 'code', 'recon');
+
+function boardRequest(method, relPath, body, contentType, timeoutMs) {
+  return new Promise(function (resolve, reject) {
+    try {
+      const u = new URL(relPath, BOARD_URL + '/');
+      const headers = {};
+      let payload = body;
+      if (payload !== undefined && payload !== null) {
+        if (!Buffer.isBuffer(payload)) {
+          payload = Buffer.from(String(payload), 'utf8');
+        }
+        headers['Content-Length'] = String(payload.length);
+      }
+      if (contentType) {
+        headers['Content-Type'] = contentType;
+      }
+      const req = http.request({
+        hostname: u.hostname,
+        port: u.port || 80,
+        path: u.pathname + u.search,
+        method: method,
+        headers: headers
+      }, function (resp) {
+        const chunks = [];
+        resp.on('data', function (c) { chunks.push(c); });
+        resp.on('end', function () {
+          resolve({ status: resp.statusCode || 502, headers: resp.headers, body: Buffer.concat(chunks) });
+        });
+      });
+      req.on('error', reject);
+      if (timeoutMs) {
+        req.setTimeout(timeoutMs, function () {
+          req.destroy(new Error('board request timeout'));
+        });
+      }
+      if (payload) {
+        req.write(payload);
+      }
+      req.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+function bridgeMultipart(fields, files) {
+  const boundary = '----ShizhuiBridge' + Date.now() + Math.random().toString(36).slice(2, 6);
+  const chunks = [];
+  Object.keys(fields || {}).forEach(function (k) {
+    chunks.push(Buffer.from('--' + boundary + '\r\n' +
+      'Content-Disposition: form-data; name="' + k + '"\r\n\r\n' + String(fields[k]) + '\r\n', 'utf8'));
+  });
+  (files || []).forEach(function (f) {
+    chunks.push(Buffer.from('--' + boundary + '\r\n' +
+      'Content-Disposition: form-data; name="' + f.name + '"; filename="' + f.filename + '"\r\n' +
+      'Content-Type: ' + (f.contentType || 'application/octet-stream') + '\r\n\r\n', 'utf8'));
+    chunks.push(f.data);
+    chunks.push(Buffer.from('\r\n'));
+  });
+  chunks.push(Buffer.from('--' + boundary + '--\r\n'));
+  return { buf: Buffer.concat(chunks), contentType: 'multipart/form-data; boundary=' + boundary };
+}
+
+function bridgeUploadModel(pieceId, meta, glbBuf, denseBuf) {
+  const files = [
+    { name: 'model', filename: pieceId + '.glb', contentType: 'model/gltf-binary', data: glbBuf },
+    { name: 'meta.json', filename: 'meta.json', contentType: 'application/json',
+      data: Buffer.from(JSON.stringify(meta || { piece_id: pieceId }), 'utf8') }
+  ];
+  if (denseBuf) {
+    files.push({ name: 'dense.ply', filename: pieceId + '_dense.ply', contentType: 'application/octet-stream', data: denseBuf });
+  }
+  const mp = bridgeMultipart({ piece_id: pieceId }, files);
+  return boardRequest('POST', '/piece/upload', mp.buf, mp.contentType, 180000);
+}
+
+function runPcRecon(pieceId) {
+  if (RECON_MODE === 'off') {
+    return { ok: false, source: 'uploaded', reason: 'SHIZHUI_RECON=off，跳过电脑重建' };
+  }
+  const raw = path.join(PC_DATA_DIR, '00_raw', pieceId, 'raw.mp4');
+  if (!fs.existsSync(raw)) {
+    return { ok: false, source: 'uploaded', reason: '缺少原始视频，跳过电脑重建' };
+  }
+  const reconPy = path.join(RECON_DIR, 'recon.py');
+  const meshPy = path.join(RECON_DIR, 'mesh_piece.py');
+  if (!fs.existsSync(reconPy) || !fs.existsSync(meshPy)) {
+    return { ok: false, source: 'uploaded', reason: '缺少 board/code/recon 重建脚本' };
+  }
+  const env = Object.assign({}, process.env, { SHIZHUI_DATA_DIR: PC_DATA_DIR });
+  const recDir = path.join(PC_DATA_DIR, '10_recon', pieceId);
+  const meshFile = path.join(PC_DATA_DIR, '20_mesh', pieceId + '.glb');
+  const startedAt = Date.now();
+  const r1 = spawnSync(PYTHON, [reconPy, pieceId, 'all'], {
+    cwd: ROOT, env: env, timeout: 900000, maxBuffer: 32 * 1024 * 1024
+  });
+  const tail = function (b) { return (b || Buffer.from('')).toString('utf8').slice(-800); };
+  if (r1.error || r1.status !== 0) {
+    return { ok: false, source: 'uploaded', reason: '电脑重建失败: ' + (r1.error ? r1.error.message : tail(r1.stderr)) };
+  }
+  let scale = 1.0;
+  try {
+    const sf = path.join(recDir, 'scale.json');
+    if (fs.existsSync(sf)) {
+      const sj = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      scale = Number(sj.mm_per_unit || sj.scale || 1.0) || 1.0;
+    }
+  } catch (e) {
+  }
+  const r2 = spawnSync(PYTHON, [meshPy, pieceId, '--scale', String(scale)], {
+    cwd: ROOT, env: env, timeout: 600000, maxBuffer: 32 * 1024 * 1024
+  });
+  if (r2.error || r2.status !== 0) {
+    return { ok: false, source: 'uploaded', reason: '电脑网格化失败: ' + (r2.error ? r2.error.message : tail(r2.stderr)) };
+  }
+  if (!fs.existsSync(meshFile)) {
+    return { ok: false, source: 'uploaded', reason: '电脑重建完成但未生成 GLB' };
+  }
+  const dense = path.join(recDir, pieceId + '_dense.ply');
+  return {
+    ok: true, source: 'recon', glbPath: meshFile,
+    densePath: fs.existsSync(dense) ? dense : '',
+    recon_ms: Date.now() - startedAt, scale: scale
+  };
+}
+
+function syncLibraryPieceToBoard(pieceId, glbBuf, name) {
+  if (!BRIDGE) {
+    return Promise.resolve({ ok: true, skipped: true });
+  }
+  const meta = { piece_id: pieceId, name: name || pieceId, origin: 'library', source: 'pc-library' };
+  return bridgeUploadModel(pieceId, meta, glbBuf, null).then(function (up) {
+    if (up.status !== 200) {
+      throw new Error('板端模型上传失败 HTTP ' + up.status + ' ' + up.body.toString('utf8').slice(0, 200));
+    }
+    return boardRequest('POST', '/fracture', JSON.stringify({ piece_id: pieceId, auto: true }),
+      'application/json', 600000).then(function (fr) {
+      if (fr.status !== 200) {
+        throw new Error('板端断口分割失败 HTTP ' + fr.status + ' ' + fr.body.toString('utf8').slice(0, 200));
+      }
+      return { ok: true, upload: up.body.toString('utf8'), fracture: fr.body.toString('utf8') };
+    });
+  });
+}
+
+/* ======================= 电脑桥接：进程执行与请求转发 ======================= */
+
+function runProcess(cmd, args, opts, timeoutMs) {
+  return new Promise(function (resolve) {
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+    let child;
+    try {
+      child = spawn(cmd, args, opts);
+    } catch (e) {
+      resolve({ error: e });
+      return;
+    }
+    const finish = function (result) {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve(result);
+      }
+    };
+    const timer = setTimeout(function () {
+      try {
+        child.kill();
+      } catch (e) {
+      }
+      finish({ status: -1, stdout: stdout, stderr: stderr || 'timeout' });
+    }, timeoutMs || 600000);
+    if (child.stdout) {
+      child.stdout.on('data', function (b) {
+        stdout = (stdout + b.toString('utf8')).slice(-200000);
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', function (b) {
+        stderr = (stderr + b.toString('utf8')).slice(-20000);
+      });
+    }
+    child.on('error', function (e) {
+      finish({ error: e });
+    });
+    child.on('close', function (code) {
+      finish({ status: code, stdout: stdout, stderr: stderr });
+    });
+  });
+}
+
+/** 异步电脑端重建（COLMAP + 网格化），不阻塞 mock-server 的 SSE / 轮询 */
+async function runPcReconAsync(pieceId) {
+  if (RECON_MODE === 'off') {
+    return { ok: false, source: 'uploaded', reason: 'SHIZHUI_RECON=off，跳过电脑重建' };
+  }
+  const raw = path.join(PC_DATA_DIR, '00_raw', pieceId, 'raw.mp4');
+  if (!fs.existsSync(raw)) {
+    return { ok: false, source: 'uploaded', reason: '缺少原始视频，跳过电脑重建' };
+  }
+  const reconPy = path.join(RECON_DIR, 'recon.py');
+  const meshPy = path.join(RECON_DIR, 'mesh_piece.py');
+  if (!fs.existsSync(reconPy) || !fs.existsSync(meshPy)) {
+    return { ok: false, source: 'uploaded', reason: '缺少 board/code/recon 重建脚本' };
+  }
+  const env = Object.assign({}, process.env, { SHIZHUI_DATA_DIR: PC_DATA_DIR });
+  const recDir = path.join(PC_DATA_DIR, '10_recon', pieceId);
+  const meshFile = path.join(PC_DATA_DIR, '20_mesh', pieceId + '.glb');
+  const startedAt = Date.now();
+  const tail = function (b) {
+    return String(b || '').slice(-800);
+  };
+  const r1 = await runProcess(PYTHON, [reconPy, pieceId, 'all'], { cwd: ROOT, env: env }, 900000);
+  if (r1.error || r1.status !== 0) {
+    return {
+      ok: false, source: 'uploaded',
+      reason: '电脑重建失败: ' + (r1.error ? r1.error.message : tail(r1.stderr))
+    };
+  }
+  let scale = 1.0;
+  try {
+    const sf = path.join(recDir, 'scale.json');
+    if (fs.existsSync(sf)) {
+      const sj = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      scale = Number(sj.mm_per_unit || sj.scale || 1.0) || 1.0;
+    }
+  } catch (e) {
+  }
+  const r2 = await runProcess(PYTHON, [meshPy, pieceId, '--scale', String(scale)],
+    { cwd: ROOT, env: env }, 600000);
+  if (r2.error || r2.status !== 0) {
+    return {
+      ok: false, source: 'uploaded',
+      reason: '电脑网格化失败: ' + (r2.error ? r2.error.message : tail(r2.stderr))
+    };
+  }
+  if (!fs.existsSync(meshFile)) {
+    return { ok: false, source: 'uploaded', reason: '电脑重建完成但未生成 GLB' };
+  }
+  const dense = path.join(recDir, pieceId + '_dense.ply');
+  return {
+    ok: true, source: 'recon', glbPath: meshFile,
+    densePath: fs.existsSync(dense) ? dense : '',
+    recon_ms: Date.now() - startedAt, scale: scale
+  };
+}
+
+function bridgeJson(resp) {
+  try {
+    return JSON.parse(resp.body.toString('utf8') || '{}');
+  } catch (e) {
+    return { error: resp.body.toString('utf8').slice(0, 300) };
+  }
+}
+
+function bridgeMatch(req, res, input) {
+  const pieceId = String(input.piece_id || 'P03');
+  const topk = Number(input.topk || 3) || 3;
+  const mode = input.mode === 'pair' || input.mode === 'library' ? input.mode : 'single';
+  const candidateId = String(input.candidate_id || input.candidate || '').trim();
+  const libraryId = String(input.library_id || input.libraryId || '').trim();
+  let libraryName = '';
+  let pieces = [];
+  if (mode === 'pair') {
+    if (!candidateId) {
+      sendJson(res, 400, { error: '双片互拼模式需要 candidate_id' });
+      return;
+    }
+    if (candidateId === pieceId) {
+      sendJson(res, 400, { error: 'candidate_id 不能与 piece_id 相同' });
+      return;
+    }
+  } else if (mode === 'library') {
+    const lib = findLibrary(libraryId);
+    if (!lib) {
+      sendJson(res, 404, { error: '数据库不存在' });
+      return;
+    }
+    pieces = (lib.pieces || []).filter(function (p) { return p.origin !== 'builtin'; })
+      .map(function (p) { return p.piece_id; });
+    libraryName = lib.name || '';
+    if (!pieces.length) {
+      sendJson(res, 400, { error: '该数据库还没有已导入的模型（演示内置碎片未同步到板端）' });
+      return;
+    }
+  }
+  const payload = {
+    piece_id: pieceId, topk: topk, mode: mode,
+    library_id: libraryId, library_name: libraryName, library_pieces: pieces
+  };
+  if (candidateId) {
+    payload.candidate_id = candidateId;
+  }
+  touchLive(req, pieceId);
+  live.mode = mode;
+  live.library_id = libraryId;
+  live.library_name = libraryName;
+  live.pair = mode === 'pair' ? [pieceId, candidateId] : [];
+  setLiveStep('match', 'run', { mode: mode, library_id: libraryId, library_name: libraryName });
+  broadcastLive();
+  boardRequest('POST', '/match', JSON.stringify(payload), 'application/json', 600000).then(function (resp) {
+    const out = bridgeJson(resp);
+    if (resp.status !== 200 || out.error) {
+      setLiveStep('match', 'fail', { error: out.error || ('板端匹配失败 HTTP ' + resp.status) });
+      broadcastLive();
+      sendJson(res, resp.status === 200 ? 502 : resp.status, {
+        error: out.error || ('板端匹配失败 HTTP ' + resp.status),
+        detail: out.stderr || out.trace || ''
+      });
+      return;
+    }
+    out.piece_id = out.piece_id || pieceId;
+    out.mode = mode;
+    out.library_id = libraryId;
+    out.library_name = libraryName;
+    out.candidate_id = candidateId || null;
+    out.candidates = (out.candidates || []).map(function (c) {
+      if (c.pair_glb && !/^https?:\/\//i.test(c.pair_glb)) {
+        c.pair_glb = 'assets/' + String(c.pair_glb).replace(/^\/+/, '');
+      }
+      return c;
+    });
+    if (!out.elapsed_ms) {
+      out.elapsed_ms = out.stage_ms && out.stage_ms.match ? out.stage_ms.match : 0;
+    }
+    if (!out.generated_at) {
+      out.generated_at = nowIso();
+    }
+    rememberCandidates(out);
+    live.mode = out.mode;
+    live.library_id = out.library_id;
+    live.library_name = out.library_name;
+    live.pair = mode === 'pair' && candidateId ? [pieceId, candidateId] : [];
+    live.candidates = out.candidates;
+    live.elapsed_ms = out.elapsed_ms;
+    setLiveStep('match', 'ok', {
+      elapsed_ms: out.elapsed_ms,
+      generated_at: out.generated_at,
+      mode: out.mode,
+      library_id: out.library_id,
+      library_name: out.library_name,
+      candidates: out.candidates
+    });
+    recordHistory();
+    broadcastLive();
+    sendJson(res, 200, out);
+  }).catch(function (err) {
+    setLiveStep('match', 'fail', { error: '无法连接板端：' + (err && err.message ? err.message : String(err)) });
+    broadcastLive();
+    sendJson(res, 502, { error: '无法连接板端：' + (err && err.message ? err.message : String(err)) });
+  });
+}
+
+function bridgeQuality(req, res, buf) {
+  const mp = parseMultipart(buf, req.headers['content-type']) || { fields: {}, files: [] };
+  let pieceId = String(mp.fields['piece_id'] || mp.fields['id'] || '').trim() || 'P99';
+  const rawDir = path.join(PC_DATA_DIR, '00_raw', pieceId);
+  fs.mkdirSync(rawDir, { recursive: true });
+  (mp.files || []).forEach(function (f) {
+    const fname = String(f.filename || f.name || '').toLowerCase();
+    if (/\.mp4$/i.test(fname) || f.name === 'raw.mp4') {
+      fs.writeFileSync(path.join(rawDir, 'raw.mp4'), f.data);
+    } else if (/card/i.test(f.name || '') || /\.(jpg|jpeg|png)$/i.test(fname)) {
+      fs.writeFileSync(path.join(rawDir, 'card.jpg'), f.data);
+    }
+  });
+  touchLive(req, pieceId);
+  live.meta = Object.assign({}, live.meta || {}, { piece_id: pieceId, raw_bytes: buf.length });
+  boardRequest('POST', '/quality', buf, req.headers['content-type'], 180000).then(function (resp) {
+    const out = bridgeJson(resp);
+    if (resp.status !== 200) {
+      setLiveStep('quality', 'fail', { error: out.error || ('板端质检失败 HTTP ' + resp.status) });
+      broadcastLive();
+      sendJson(res, resp.status, {
+        error: out.error || ('板端质检失败 HTTP ' + resp.status),
+        detail: out.stderr || out.trace || ''
+      });
+      return;
+    }
+    out.piece_id = out.piece_id || pieceId;
+    setLiveStep('quality', 'ok', {
+      pass: !!out.pass,
+      reason: out.reason || '',
+      suggestion: out.suggestion || '',
+      n_frames: out.n_frames || 0,
+      metrics: out.metrics || {},
+      request_bytes: buf.length
+    });
+    broadcastLive();
+    sendJson(res, 200, out);
+  }).catch(function (err) {
+    const msg = '无法连接板端：' + (err && err.message ? err.message : String(err));
+    setLiveStep('quality', 'fail', { error: msg });
+    broadcastLive();
+    sendJson(res, 502, { error: msg });
+  });
+}
+
+function bridgeUpload(req, res, buf) {
+  const mp = parseMultipart(buf, req.headers['content-type']) || { fields: {}, files: [] };
+  let meta = {};
+  const metaFile = (mp.files || []).find(function (f) {
+    return f.name === 'meta.json' || /meta\.json$/i.test(f.filename || '');
+  });
+  if (metaFile) {
+    try {
+      meta = JSON.parse(metaFile.data.toString('utf8'));
+    } catch (e) {
+      meta = {};
+    }
+  }
+  const modelFile = (mp.files || []).find(function (f) {
+    return f.name === 'model' || /\.glb$/i.test(f.filename || '');
+  });
+  let pieceId = String(mp.fields['piece_id'] || meta.piece_id || '').trim();
+  if (!pieceId && modelFile) {
+    pieceId = String(modelFile.filename || '').replace(/\.glb$/i, '');
+  }
+  if (!pieceId) {
+    pieceId = 'P03';
+  }
+  if (!meta || !Object.keys(meta).length) {
+    meta = { piece_id: pieceId };
+  }
+  const rawDir = path.join(PC_DATA_DIR, '00_raw', pieceId);
+  fs.mkdirSync(rawDir, { recursive: true });
+  fs.writeFileSync(path.join(rawDir, 'meta.json'), Buffer.from(JSON.stringify(meta, null, 2), 'utf8'));
+  (mp.files || []).forEach(function (f) {
+    const fname = String(f.filename || '').toLowerCase();
+    if (/\.mp4$/i.test(fname)) {
+      fs.writeFileSync(path.join(rawDir, 'raw.mp4'), f.data);
+    } else if (/\.(jpg|jpeg|png)$/i.test(fname)) {
+      fs.writeFileSync(path.join(rawDir, 'card.jpg'), f.data);
+    }
+  });
+  touchLive(req, pieceId);
+  live.meta = meta;
+  setLiveStep('upload', 'run', {
+    piece_id: pieceId,
+    upload_bytes: buf.length,
+    note: RECON_MODE === 'off' ? '使用上传模型' : '电脑端重建中…'
+  });
+  broadcastLive();
+
+  runPcReconAsync(pieceId).then(function (recon) {
+    let glbBuf = null;
+    let denseBuf = null;
+    let source = 'uploaded';
+    if (recon.ok) {
+      glbBuf = fs.readFileSync(recon.glbPath);
+      if (recon.densePath) {
+        denseBuf = fs.readFileSync(recon.densePath);
+      }
+      source = 'recon';
+      meta.model_source = 'pc_colmap';
+      meta.recon_ms = recon.recon_ms || 0;
+    } else {
+      if (RECON_MODE === 'require') {
+        throw new Error('电脑重建失败：' + (recon.reason || 'unknown'));
+      }
+      if (!modelFile || !modelFile.data) {
+        throw new Error('缺少模型文件，且电脑重建不可用：' + (recon.reason || ''));
+      }
+      glbBuf = modelFile.data;
+      source = 'uploaded';
+      meta.model_source = 'uploaded_fallback';
+      meta.recon_note = recon.reason || '';
+    }
+    return bridgeUploadModel(pieceId, meta, glbBuf, denseBuf).then(function (br) {
+      const out = bridgeJson(br);
+      if (br.status !== 200) {
+        throw new Error(out.error || ('板端上传失败 HTTP ' + br.status));
+      }
+      out.piece_id = out.piece_id || pieceId;
+      out.ok = true;
+      out.model_source = source;
+      out.recon_ms = recon.recon_ms || 0;
+      out.recon_note = recon.reason || '';
+      live.meta = meta;
+      setLiveStep('upload', 'ok', {
+        ok: true,
+        piece_id: pieceId,
+        upload_bytes: buf.length,
+        meta: meta,
+        model_source: source,
+        recon_ms: out.recon_ms
+      });
+      broadcastLive();
+      sendJson(res, 200, out);
+    });
+  }).catch(function (err) {
+    const msg = err && err.message ? err.message : String(err);
+    setLiveStep('upload', 'fail', { error: msg });
+    broadcastLive();
+    sendJson(res, 502, { error: msg });
+  });
+}
+
+function bridgeFracture(req, res, body) {
+  let pieceId = 'P03';
+  try {
+    const input = JSON.parse(body || '{}');
+    if (input.piece_id) {
+      pieceId = String(input.piece_id);
+    }
+  } catch (e) {
+  }
+  touchLive(req, pieceId);
+  setLiveStep('fracture', 'run', { piece_id: pieceId });
+  broadcastLive();
+  boardRequest('POST', '/fracture', body || '{}', 'application/json', 300000).then(function (resp) {
+    const out = bridgeJson(resp);
+    if (resp.status !== 200) {
+      const msg = out.error || ('板端断口分析失败 HTTP ' + resp.status);
+      setLiveStep('fracture', 'fail', { error: msg });
+      broadcastLive();
+      sendJson(res, resp.status, { error: msg, detail: out.stderr || out.trace || '' });
+      return;
+    }
+    touchLive(req, pieceId);
+    setLiveStep('fracture', 'ok', out);
+    broadcastLive();
+    sendJson(res, 200, out);
+  }).catch(function (err) {
+    const msg = '无法连接板端：' + (err && err.message ? err.message : String(err));
+    setLiveStep('fracture', 'fail', { error: msg });
+    broadcastLive();
+    sendJson(res, 502, { error: msg });
+  });
+}
+
+function bridgeReportPdf(req, res, piece, fresh) {
+  touchLive(req, piece);
+  setLiveStep('report', 'run', { piece_id: piece });
+  broadcastLive();
+  const q = '/report/pdf?piece_id=' + encodeURIComponent(piece) + (fresh ? '&fresh=1' : '');
+  boardRequest('GET', q, null, null, 300000).then(function (resp) {
+    if (resp.status !== 200) {
+      const msg = '板端报告生成失败 HTTP ' + resp.status;
+      setLiveStep('report', 'fail', { error: msg, piece_id: piece });
+      broadcastLive();
+      sendJson(res, resp.status, { error: msg, detail: resp.body.toString('utf8').slice(0, 300) });
+      return;
+    }
+    setLiveStep('report', 'ok', { piece_id: piece, bytes: resp.body.length, pdf: true });
+    recordHistory();
+    broadcastLive();
+    res.writeHead(200, {
+      'Content-Type': resp.headers['content-type'] || 'application/pdf',
+      'Content-Length': resp.body.length,
+      'Content-Disposition': 'inline; filename="' + piece + '.pdf"',
+      'Cache-Control': 'no-cache',
+      'Access-Control-Allow-Origin': '*'
+    });
+    res.end(resp.body);
+  }).catch(function (err) {
+    const msg = '无法连接板端：' + (err && err.message ? err.message : String(err));
+    setLiveStep('report', 'fail', { error: msg, piece_id: piece });
+    broadcastLive();
+    sendJson(res, 502, { error: msg });
+  });
+}
+
+function bridgeReportText(req, res, pieceId) {
+  touchLive(req, pieceId);
+  boardRequest('GET', '/report?piece_id=' + encodeURIComponent(pieceId), null, null, 120000).then(function (resp) {
+    const out = bridgeJson(resp);
+    if (resp.status !== 200) {
+      sendJson(res, resp.status, { error: out.error || ('板端报告失败 HTTP ' + resp.status) });
+      return;
+    }
+    const top = out.top || null;
+    setLiveStep('report', 'ok', {
+      piece_id: pieceId,
+      summary: out.summary || '',
+      candidate_count: out.candidate_count || 0
+    });
+    broadcastLive();
+    sendJson(res, 200, out);
+  }).catch(function (err) {
+    sendJson(res, 502, { error: '无法连接板端：' + (err && err.message ? err.message : String(err)) });
   });
 }
 
@@ -881,6 +1479,27 @@ const server = http.createServer(function (req, res) {
   }
 
   if (req.method === 'GET' && p === '/version') {
+    if (BRIDGE) {
+      boardRequest('GET', '/version', null, null, 4000).then(function (resp) {
+        const b = bridgeJson(resp);
+        sendJson(res, 200, {
+          version: 'bridge-' + (b.version || '0.0.0'),
+          name: 'shizhui-pc-bridge',
+          bridge: true,
+          board_url: BOARD_URL,
+          board: b
+        });
+      }).catch(function () {
+        sendJson(res, 200, {
+          version: 'bridge-offline',
+          name: 'shizhui-pc-bridge',
+          bridge: true,
+          board_url: BOARD_URL,
+          board_online: false
+        });
+      });
+      return;
+    }
     sendJson(res, 200, { version: 'mock-1.0.0', name: 'shizhui-mock' });
     return;
   }
@@ -1048,7 +1667,8 @@ const server = http.createServer(function (req, res) {
         }
         const dir = path.join(LIB_DIR, libId);
         fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, pieceId + '.glb'), file.data);
+        const filePath = path.join(dir, pieceId + '.glb');
+        fs.writeFileSync(filePath, file.data);
         const entry = {
           piece_id: pieceId,
           name: String(meta.name || pieceId),
@@ -1056,15 +1676,31 @@ const server = http.createServer(function (req, res) {
           size: file.data.length,
           imported_at: nowIso()
         };
-        const idx = lib.pieces.findIndex(function (p) { return p.piece_id === pieceId; });
-        if (idx >= 0) {
-          lib.pieces[idx] = entry;
+        const finish = function (extra) {
+          const idx = lib.pieces.findIndex(function (p) { return p.piece_id === pieceId; });
+          if (idx >= 0) {
+            lib.pieces[idx] = entry;
+          } else {
+            lib.pieces.push(entry);
+          }
+          lib.updated_at = nowIso();
+          writeLibraries(data);
+          sendJson(res, 200, Object.assign({ ok: true, piece: entry, library: libraryPublic(lib) }, extra || {}));
+        };
+        if (BRIDGE) {
+          // 桥接模式：模型还要上传到板端并完成断口分割，库内比对才能命中
+          syncLibraryPieceToBoard(pieceId, file.data, entry.name).then(function () {
+            finish({ board_synced: true });
+          }).catch(function (err) {
+            try {
+              fs.unlinkSync(filePath);
+            } catch (e) {
+            }
+            sendJson(res, 502, { error: '板端同步失败：' + (err && err.message ? err.message : String(err)) });
+          });
         } else {
-          lib.pieces.push(entry);
+          finish(null);
         }
-        lib.updated_at = nowIso();
-        writeLibraries(data);
-        sendJson(res, 200, { ok: true, piece: entry, library: libraryPublic(lib) });
       }).catch(function () {
         sendJson(res, 400, { error: '模型上传失败或文件过大' });
       });
@@ -1109,6 +1745,25 @@ const server = http.createServer(function (req, res) {
   }
 
   if (req.method === 'GET' && p.startsWith('/assets/')) {
+    if (BRIDGE) {
+      // 板端 section_img / pair_glb 都相对 data 目录，直接代理板端的 /assets/
+      boardRequest('GET', p, null, null, 120000).then(function (resp) {
+        if (resp.status === 200) {
+          res.writeHead(200, {
+            'Content-Type': resp.headers['content-type'] || 'application/octet-stream',
+            'Content-Length': resp.body.length,
+            'Cache-Control': 'no-cache',
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.end(resp.body);
+        } else {
+          serveSection(res, p);
+        }
+      }).catch(function () {
+        serveSection(res, p);
+      });
+      return;
+    }
     serveSection(res, p);
     return;
   }
@@ -1122,6 +1777,10 @@ const server = http.createServer(function (req, res) {
         input = JSON.parse(body || '{}');
       } catch (e) {
         input = {};
+      }
+      if (BRIDGE) {
+        bridgeMatch(req, res, input);
+        return;
       }
       const pieceId = String(input.piece_id || 'P03');
       const out = buildMatchOutput(input);
@@ -1155,9 +1814,14 @@ const server = http.createServer(function (req, res) {
   // 其余板端接口先给桩，方便 App 后续联调
   if (req.method === 'POST' && p === '/quality') {
     // 必须先把请求体读完再响应，否则几十 MB 的视频上传会被提前断流
+    const chunks = [];
     let requestBytes = 0;
-    req.on('data', function (chunk) { requestBytes += chunk.length; });
+    req.on('data', function (chunk) { requestBytes += chunk.length; chunks.push(chunk); });
     req.on('end', function () {
+      if (BRIDGE) {
+        bridgeQuality(req, res, Buffer.concat(chunks));
+        return;
+      }
       const result = { pass: true, reason: '', suggestion: '', n_frames: 38 };
       if (String(req.headers['x-job-id'] || '').trim()) {
         touchLive(req);
@@ -1181,6 +1845,10 @@ const server = http.createServer(function (req, res) {
     req.on('data', function (chunk) { chunks.push(chunk); });
     req.on('end', function () {
       const buf = Buffer.concat(chunks);
+      if (BRIDGE) {
+        bridgeUpload(req, res, buf);
+        return;
+      }
       const meta = parseUploadMeta(buf, req.headers['content-type']);
       let pieceId = meta && meta.piece_id ? String(meta.piece_id) : '';
       if (!pieceId) {
@@ -1204,6 +1872,10 @@ const server = http.createServer(function (req, res) {
     let body = '';
     req.on('data', function (chunk) { body += chunk; });
     req.on('end', function () {
+      if (BRIDGE) {
+        bridgeFracture(req, res, body);
+        return;
+      }
       let pieceId = 'P03';
       try {
         const input = JSON.parse(body || '{}');
@@ -1228,11 +1900,19 @@ const server = http.createServer(function (req, res) {
   }
   if (req.method === 'GET' && p === '/report/pdf') {
     const piece = url.searchParams.get('piece_id') || url.searchParams.get('piece') || 'P03';
+    if (BRIDGE) {
+      bridgeReportPdf(req, res, piece, url.searchParams.get('fresh') === '1');
+      return;
+    }
     serveReportPdf(req, res, piece, url.searchParams.get('fresh') === '1');
     return;
   }
   if (req.method === 'GET' && p === '/report') {
     const pieceId = url.searchParams.get('piece_id') || 'P03';
+    if (BRIDGE) {
+      bridgeReportText(req, res, pieceId);
+      return;
+    }
     const data = loadLatestCandidates(pieceId);
     const top = data && data.candidates && data.candidates[0] ? data.candidates[0] : null;
     touchLive(req, pieceId);
@@ -1275,6 +1955,13 @@ server.listen(PORT, '0.0.0.0', function () {
   lanIps().forEach(function (ip) {
     console.log('  手机 App: http://' + ip + ':' + PORT);
   });
+  if (BRIDGE) {
+    console.log('  桥接板端: ' + BOARD_URL + '（电脑重建: ' + (RECON_MODE === 'off' ? '关闭' : 'auto/require') +
+      '，数据目录: ' + PC_DATA_DIR + '）');
+    console.log('  提示：手机上传的模型会转给板端；若开启电脑重建，视频转交板端前会先在电脑做 COLMAP 重建');
+  } else {
+    console.log('  当前为演示模式（未设置 BOARD_URL）；设置 BOARD_URL 可桥接板端算法');
+  }
   console.log('  Ctrl+C 停止');
   console.log('');
 });
