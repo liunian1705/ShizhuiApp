@@ -246,7 +246,7 @@ STAGES = {
     "fuse": stage_fuse,
     "analyze": stage_analyze,
 }
-ORDER = ["frames", "prep", "feature", "match", "map", "undistort", "dense", "fuse"]
+ORDER = ["frames", "prep", "feature", "match", "map", "undistort", "dense", "fuse", "scale"]
 UPTO = ["feature", "match", "map", "undistort", "dense"]
 
 

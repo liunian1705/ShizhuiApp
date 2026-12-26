@@ -353,14 +353,22 @@ function runPcRecon(pieceId) {
   if (r1.error || r1.status !== 0) {
     return { ok: false, source: 'uploaded', reason: '电脑重建失败: ' + (r1.error ? r1.error.message : tail(r1.stderr)) };
   }
-  let scale = 1.0;
+  let scale = 0;
   try {
     const sf = path.join(recDir, 'scale.json');
-    if (fs.existsSync(sf)) {
-      const sj = JSON.parse(fs.readFileSync(sf, 'utf8'));
-      scale = Number(sj.mm_per_unit || sj.scale || 1.0) || 1.0;
+    if (!fs.existsSync(sf)) {
+      return { ok: false, source: 'uploaded', reason: '未找到 ArUco 尺度文件（scale.json），无法换算毫米尺度' };
+    }
+    const sj = JSON.parse(fs.readFileSync(sf, 'utf8'));
+    if (sj.ok === false) {
+      return { ok: false, source: 'uploaded', reason: 'ArUco 尺度标定失败：' + (sj.reason || '未识别到 40mm 基准卡') };
+    }
+    scale = Number(sj.scale_mm_per_unit || sj.mm_per_unit || sj.scale || 0);
+    if (!(scale > 0)) {
+      return { ok: false, source: 'uploaded', reason: 'ArUco 尺度无效（scale_mm_per_unit 缺失）' };
     }
   } catch (e) {
+    return { ok: false, source: 'uploaded', reason: '读取 ArUco 尺度失败：' + (e && e.message ? e.message : String(e)) };
   }
   const r2 = spawnSync(PYTHON, [meshPy, pieceId, '--scale', String(scale)], {
     cwd: ROOT, env: env, timeout: 600000, maxBuffer: 32 * 1024 * 1024
@@ -473,14 +481,22 @@ async function runPcReconAsync(pieceId) {
       reason: '电脑重建失败: ' + (r1.error ? r1.error.message : tail(r1.stderr))
     };
   }
-  let scale = 1.0;
+  let scale = 0;
   try {
     const sf = path.join(recDir, 'scale.json');
-    if (fs.existsSync(sf)) {
-      const sj = JSON.parse(fs.readFileSync(sf, 'utf8'));
-      scale = Number(sj.mm_per_unit || sj.scale || 1.0) || 1.0;
+    if (!fs.existsSync(sf)) {
+      return { ok: false, source: 'uploaded', reason: '未找到 ArUco 尺度文件（scale.json），无法换算毫米尺度' };
+    }
+    const sj = JSON.parse(fs.readFileSync(sf, 'utf8'));
+    if (sj.ok === false) {
+      return { ok: false, source: 'uploaded', reason: 'ArUco 尺度标定失败：' + (sj.reason || '未识别到 40mm 基准卡') };
+    }
+    scale = Number(sj.scale_mm_per_unit || sj.mm_per_unit || sj.scale || 0);
+    if (!(scale > 0)) {
+      return { ok: false, source: 'uploaded', reason: 'ArUco 尺度无效（scale_mm_per_unit 缺失）' };
     }
   } catch (e) {
+    return { ok: false, source: 'uploaded', reason: '读取 ArUco 尺度失败：' + (e && e.message ? e.message : String(e)) };
   }
   const r2 = await runProcess(PYTHON, [meshPy, pieceId, '--scale', String(scale)],
     { cwd: ROOT, env: env }, 600000);
@@ -694,7 +710,7 @@ function bridgeUpload(req, res, buf) {
   setLiveStep('upload', 'run', {
     piece_id: pieceId,
     upload_bytes: buf.length,
-    note: RECON_MODE === 'off' ? '使用上传模型' : '电脑端重建中…'
+    note: '电脑端重建中…'
   });
   broadcastLive();
 
@@ -711,16 +727,8 @@ function bridgeUpload(req, res, buf) {
       meta.model_source = 'pc_colmap';
       meta.recon_ms = recon.recon_ms || 0;
     } else {
-      if (RECON_MODE === 'require') {
-        throw new Error('电脑重建失败：' + (recon.reason || 'unknown'));
-      }
-      if (!modelFile || !modelFile.data) {
-        throw new Error('缺少模型文件，且电脑重建不可用：' + (recon.reason || ''));
-      }
-      glbBuf = modelFile.data;
-      source = 'uploaded';
-      meta.model_source = 'uploaded_fallback';
-      meta.recon_note = recon.reason || '';
+      // 真实链路：桥接模式下电脑重建是唯一模型来源，绝不回退到手机上传的占位模型
+      throw new Error('电脑端重建失败：' + (recon.reason || 'unknown'));
     }
     return bridgeUploadModel(pieceId, meta, glbBuf, denseBuf).then(function (br) {
       const out = bridgeJson(br);

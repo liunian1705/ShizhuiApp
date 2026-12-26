@@ -19,11 +19,27 @@ import { normalizeBoardUrl } from './BoardUrl';
 
 const MAX_UPLOAD_BYTES: number = 100 * 1024 * 1024;
 
+export interface QualityMetrics {
+  lap_var_median?: number;
+  overexp_ratio?: number;
+  underexp_ratio?: number;
+}
+
 export interface QualityResult {
   pass: boolean;
   reason: string;
   suggestion: string;
   n_frames: number;
+  fps?: number;
+  piece_id?: string;
+  metrics?: QualityMetrics;
+}
+
+export interface ServiceInfo {
+  version?: string;
+  bridge?: boolean;
+  board_online?: boolean;
+  board_url?: string;
 }
 
 export interface UploadResult {
@@ -201,7 +217,9 @@ export class ApiClient {
       parts.push({ name: 'piece_id', text: pieceId });
     }
     parts.push({ name: 'raw.mp4', filename: 'raw.mp4', contentType: 'video/mp4', path: videoPath });
-    parts.push({ name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath });
+    if (cardPath.length > 0) {
+      parts.push({ name: 'card.jpg', filename: 'card.jpg', contentType: 'image/jpeg', path: cardPath });
+    }
     const text: string = await ApiClient.postMultipart(`${base}/quality`, parts, 180000, jobId);
     return JSON.parse(text) as QualityResult;
   }
@@ -218,6 +236,38 @@ export class ApiClient {
     // 电脑桥接可能在这里做 COLMAP 重建，给足等待时间
     const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 600000, jobId);
     return JSON.parse(text) as UploadResult;
+  }
+
+  /** ② 真实链路：只上传 meta.json；模型由电脑桥接从视频重建，不接受手机占位 GLB */
+  static async uploadMetaOnly(baseUrl: string, metaPath: string, pieceId: string,
+    jobId: string = ''): Promise<UploadResult> {
+    const base = normalizeBoardUrl(baseUrl);
+    const parts: FilePart[] = [
+      { name: 'piece_id', text: pieceId },
+      { name: 'meta.json', filename: 'meta.json', contentType: 'application/json', path: metaPath }
+    ];
+    const text: string = await ApiClient.postMultipart(`${base}/piece/upload`, parts, 600000, jobId);
+    return JSON.parse(text) as UploadResult;
+  }
+
+  /** 服务版本：用于判断对端是不是「电脑桥接 + 真实板端」模式 */
+  static async serviceInfo(baseUrl: string): Promise<ServiceInfo> {
+    const base = normalizeBoardUrl(baseUrl);
+    const req = http.createHttp();
+    try {
+      const resp: http.HttpResponse = await req.request(`${base}/version`, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 4000,
+        readTimeout: 6000,
+        expectDataType: http.HttpDataType.STRING
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`HTTP ${resp.responseCode}`);
+      }
+      return JSON.parse(resp.result as string) as ServiceInfo;
+    } finally {
+      req.destroy();
+    }
   }
 
   /** ③ 断口分割 */

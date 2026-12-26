@@ -57,8 +57,10 @@ pip install -r board/requirements-pc.txt
 ```
 
 > 电脑端重建依赖 COLMAP 的 `feature_extractor / exhaustive_matcher / mapper / image_undistorter /
-> patch_match_stereo / stereo_fusion`，需带 CUDA；如果电脑没有 COLMAP/Open3D，
-> 桥接服务在 `SHIZHUI_RECON=auto` 时会把 App 上传的 GLB 直接转发给板端（`uploaded_fallback`），
+> patch_match_stereo / stereo_fusion`，需带 CUDA；重建还会在 `all` 末尾运行 ArUco 尺度标定
+> （`scale.json`，字段 `scale_mm_per_unit`），没有识别到 40mm 基准卡会失败。
+> **桥接的真实链路不再回退 App 上传的 GLB**：电脑缺少 COLMAP/Open3D 或重建失败时会直接报错，
+> 不会再出现「占位模型也能跑通接口」的情况。
 > 不会让流程失败；`SHIZHUI_RECON=require` 时重建失败会直接报错。
 
 ## 3. 启动
@@ -76,7 +78,7 @@ curl http://127.0.0.1:8080/version
 ```powershell
 # 板端地址（默认 8080）
 $env:BOARD_URL = 'http://127.0.0.1:8080'
-# auto：尝试电脑重建，失败回退上传 GLB；off：不重建直接转发；require：重建失败报错
+# auto/require：尝试电脑重建，失败即报错（不再回退 App 占位 GLB）；off：跳过重建（仅用于 Web 端占位联调，App 上传会失败）
 $env:SHIZHUI_RECON = 'auto'
 node tools/mock-server.js 8090
 ```
@@ -127,5 +129,5 @@ node tools/mock-server.js 8090
   `10_recon/<片号>/<片号>_dense.ply` 颜色点云时 pattern 为 null，权重转给形证据。
 - 手机端 `PairViewer` 目前只加载 rawfile 中的拼合模型；板端返回的 `pair_glb` 主要供电脑端
   `/live`、`/3d` 大屏实时展示，手机结果页会回退到静态单片模型。
-- 电脑重建需要 COLMAP + Open3D + CUDA；没装时自动回退为上传 GLB（演示占位模型也能跑通接口）。
+- 电脑重建需要 COLMAP + Open3D + CUDA 和视频中清晰可见的 40mm ArUco 基准卡；未安装或未识别到基准卡时任务会明确失败，不再回退占位 GLB。
 - 数据库删除/改名同步到板端尚未实现（导入新模型会同步上传并做断口分割）。

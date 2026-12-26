@@ -11,7 +11,7 @@ import { router, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
-import { ApiClient } from '../common/ApiClient';
+import { ApiClient, QualityMetrics } from '../common/ApiClient';
 import { PdfCache } from '../common/PdfCache';
 import { MatchApi, DEFAULT_BOARD_URL } from '../common/MatchApi';
 import { normalizeBoardUrl } from '../common/BoardUrl';
@@ -107,6 +107,8 @@ struct JobPage {
   private videoPathA: string = '';
   private videoPathB: string = '';
   private cardPath: string = '';
+  private qualityByPiece: Map<string, QualityMetrics> = new Map<string, QualityMetrics>();
+  private framesByPiece: Map<string, number> = new Map<string, number>();
 
   aboutToAppear(): void {
     this.steps = this.initSteps();
@@ -328,46 +330,20 @@ struct JobPage {
     fs.closeSync(file);
   }
 
-  private writeBytes(path: string, bytes: ArrayBuffer): void {
-    const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-    fs.writeSync(file.fd, bytes);
-    fs.closeSync(file);
-  }
-
-  private videoFile(ctx: common.Context, slot: string): string {
-    if (slot === 'b') {
-      if (this.videoPathB.length === 0) {
-        this.videoPathB = ctx.cacheDir + '/dummy_video_b.mp4';
-        this.writeText(this.videoPathB, 'shizhui dummy video B');
-      }
-      return this.videoPathB;
-    }
-    if (this.videoPathA.length === 0) {
-      this.videoPathA = ctx.cacheDir + '/dummy_video_a.mp4';
-      this.writeText(this.videoPathA, 'shizhui dummy video A');
-    }
-    return this.videoPathA;
-  }
-
-  private cardFile(ctx: common.Context): string {
-    if (this.cardPath.length === 0) {
-      this.cardPath = ctx.cacheDir + '/dummy_card.jpg';
-      this.writeText(this.cardPath, 'shizhui dummy card');
-    }
-    return this.cardPath;
-  }
-
-  /** 为指定碎片准备上传用的 glb + meta.json（没选文件时用 rawfile 占位模型） */
+  /** 为指定碎片写 meta.json：只使用真实质检结果，模型由电脑桥接从视频重建 */
   private preparePieceFiles(ctx: common.Context, pieceId: string, tag: string): void {
     const cache: string = ctx.cacheDir;
-    const glbBytes: Uint8Array = ctx.resourceManager.getRawFileContentSync('models/piece.glb');
-    this.writeBytes(cache + `/upload_${tag}_piece.glb`, glbBytes.buffer as ArrayBuffer);
-
+    const m: QualityMetrics | undefined = this.qualityByPiece.get(pieceId);
+    const frames: number = this.framesByPiece.get(pieceId) ?? 0;
+    const d: Date = new Date();
+    const mm: string = (d.getMonth() + 1) < 10 ? '0' + (d.getMonth() + 1).toString() : (d.getMonth() + 1).toString();
+    const dd: string = d.getDate() < 10 ? '0' + d.getDate().toString() : d.getDate().toString();
+    const shotDate: string = `${d.getFullYear()}-${mm}-${dd}`;
     const quality: MetaQuality = {
       pass: true,
-      lap_var_median: 214.7,
-      overexp_ratio: 0.004,
-      coverage_deg: 182
+      lap_var_median: m !== undefined ? (m.lap_var_median ?? 0) : 0,
+      overexp_ratio: m !== undefined ? (m.overexp_ratio ?? 0) : 0,
+      coverage_deg: 0
     };
     const metaObj: MetaInfo = {
       piece_id: pieceId,
@@ -375,14 +351,14 @@ struct JobPage {
       capture_mode: this.mode === 'quick' ? 'quick' : 'product',
       scale_source: this.mode === 'quick' ? 'none' : this.scaleSource,
       card_version: 'v1',
-      thickness_mm: 6.2,
-      max_chord_mm: this.scaleValue > 0 ? this.scaleValue : 78.4,
+      thickness_mm: 0,
+      max_chord_mm: this.scaleValue > 0 ? this.scaleValue : 0,
       reference: this.scaleSource === 'reference' ? this.reference : '',
-      shot_date: '2026-12-05',
-      operator: 'A',
-      n_frames: 38,
+      shot_date: shotDate,
+      operator: '',
+      n_frames: frames > 0 ? frames : 1,
       quality: quality,
-      notes: 'shizhui demo payload'
+      notes: 'real upload: video analyzed on board, mesh rebuilt on PC via bridge'
     };
     this.writeText(cache + `/upload_${tag}_meta.json`, JSON.stringify(metaObj));
   }
@@ -398,14 +374,17 @@ struct JobPage {
     const slots: string[] = pair ? ['a', 'b'] : ['a'];
 
     if (index === 0) {
-      const card: string = this.cardFile(ctx);
       const parts: string[] = [];
       for (let i = 0; i < pieces.length; i++) {
-        const video: string = this.videoFile(ctx, slots[i]);
-        const q = await ApiClient.quality(this.boardUrl, video, card, this.jobId, pieces[i]);
+        const video: string = slots[i] === 'b' ? this.videoPathB : this.videoPathA;
+        const q = await ApiClient.quality(this.boardUrl, video, this.cardPath, this.jobId, pieces[i]);
         if (!q.pass) {
           throw new Error(`质检未通过（${pieces[i]}）：${q.reason} ${q.suggestion}`);
         }
+        const metrics: QualityMetrics = q.metrics !== undefined ? q.metrics :
+          { lap_var_median: 0, overexp_ratio: 0, underexp_ratio: 0 };
+        this.qualityByPiece.set(pieces[i], metrics);
+        this.framesByPiece.set(pieces[i], q.n_frames);
         parts.push(`${pieces[i]} 通过 · ${q.n_frames} 帧`);
       }
       return parts.join('；');
@@ -414,7 +393,7 @@ struct JobPage {
       const parts: string[] = [];
       for (let i = 0; i < pieces.length; i++) {
         this.preparePieceFiles(ctx, pieces[i], slots[i]);
-        const r = await ApiClient.uploadPiece(this.boardUrl, cache + `/upload_${slots[i]}_piece.glb`,
+        const r = await ApiClient.uploadMetaOnly(this.boardUrl,
           cache + `/upload_${slots[i]}_meta.json`, pieces[i], this.jobId);
         if (!r.ok) {
           throw new Error(`上传失败（${pieces[i]}）`);
@@ -470,12 +449,24 @@ struct JobPage {
     if (this.pieceA.trim().length === 0) {
       return this.analysisMode === 'pair' ? '请填写碎片 A 的片号' : '请填写碎片片号';
     }
+    if (this.videoPathA.length === 0) {
+      return '请先为碎片 A 选择或采集视频（真实分析不使用占位素材）';
+    }
+    if (!fs.accessSync(this.videoPathA)) {
+      return '碎片 A 的视频文件不存在，请重新选择或采集';
+    }
     if (this.analysisMode === 'pair') {
       if (this.pieceB.trim().length === 0) {
         return '请填写碎片 B 的片号';
       }
       if (this.pieceA.trim().toUpperCase() === this.pieceB.trim().toUpperCase()) {
         return '双片互拼的两个片号不能相同';
+      }
+      if (this.videoPathB.length === 0) {
+        return '请先为碎片 B 选择或采集视频（真实分析不使用占位素材）';
+      }
+      if (!fs.accessSync(this.videoPathB)) {
+        return '碎片 B 的视频文件不存在，请重新选择或采集';
       }
     } else {
       if (this.libraryId.length === 0) {
@@ -485,6 +476,17 @@ struct JobPage {
       }
     }
     return '';
+  }
+
+  /** 真实分析前必须确认对端是「电脑桥接 + 板端在线」，而不是演示 mock 服务 */
+  private async ensureRealBridge(): Promise<void> {
+    const info = await ApiClient.serviceInfo(this.boardUrl);
+    if (info.bridge !== true) {
+      throw new Error('当前连接的是演示服务，不是「电脑桥接 + 真实板端」。请用 tools/start-board-bridge.bat 启动桥接服务，并把板端地址设为电脑的局域网 IP:端口');
+    }
+    if (info.board_online === false) {
+      throw new Error('电脑桥接在线，但板端不在线。请确认 RK3588 板端 server.py 已启动，且电脑的 BOARD_URL 指向正确');
+    }
   }
 
   private async runFrom(start: number): Promise<void> {
@@ -502,6 +504,13 @@ struct JobPage {
       this.pieceB = this.pieceB.trim().toUpperCase();
     }
     this.running = true;
+    try {
+      await this.ensureRealBridge();
+    } catch (e) {
+      this.running = false;
+      promptAction.showToast({ message: (e as Error).message, duration: 3200 });
+      return;
+    }
     this.hasMatch = false;
     for (let i = start; i < this.steps.length; i++) {
       this.setStep(i, 'RUN', '', 0);
