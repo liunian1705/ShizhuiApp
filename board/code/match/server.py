@@ -37,7 +37,7 @@ PY = sys.executable
 BUDGET_MS = {"quality": 2000, "fracture": 3000, "match": 30000}
 
 # 板端版本（引导页 GET /version 显示）
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 # 缀合建议书生成器（移植自 ShizhuiApp/tools/report/report_pdf.py，只依赖 numpy + PIL）
 REPORT_PDF = CODE / "report" / "report_pdf.py"
 STARTED_AT = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -236,6 +236,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/state":
+            return self.h_state()
         if u.path == "/report":
             q = parse_qs(u.query)
             pid = (q.get("piece_id") or [""])[0]
@@ -258,6 +260,49 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/health":
             return self._json({"ok": True, "time": time.strftime("%Y-%m-%d %H:%M:%S")})
         self._json({"error": "not found"}, 404)
+
+    def h_state(self):
+        """GET /state：列出板端 data/50_out 里的真实匹配结果，供电脑端 /api/state 与 3D 预览读取"""
+        out_dir = DATA / "50_out"
+        pieces = []
+        try:
+            files = sorted(out_dir.glob("candidates_*.json"),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+        except Exception:
+            files = []
+        for f in files:
+            try:
+                doc = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            pid = str(doc.get("piece_id") or f.stem[len("candidates_"):])
+            name = pid
+            meta_path = DATA / "00_raw" / pid / "meta.json"
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    name = str(meta.get("name") or meta.get("piece_name") or pid)
+                except Exception:
+                    pass
+            mesh = DATA / "20_mesh" / f"{pid}.glb"
+            pieces.append({
+                "id": pid,
+                "name": name,
+                "candidates": doc.get("candidates") or [],
+                "generated_at": doc.get("generated_at") or time.strftime("%Y-%m-%d %H:%M:%S"),
+                "elapsed_ms": doc.get("elapsed_ms") or 0,
+                "mode": doc.get("mode") or "",
+                "library_id": doc.get("library_id") or "",
+                "library_name": doc.get("library_name") or "",
+                "notice": "",
+                "mesh": f"assets/20_mesh/{pid}.glb" if mesh.is_file() else "",
+            })
+        return self._json({
+            "name": "shizhui-board",
+            "version": VERSION,
+            "pieces": pieces,
+            "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        })
 
     # ---------------- 静态文件 / 版本 / 建议书 ----------------
     def _file(self, path: Path):
@@ -561,7 +606,7 @@ def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
     srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(f"shizhui board api on http://0.0.0.0:{port}")
-    print("  POST /piece/upload  /quality  /fracture  /match     GET /report?piece_id=")
+    print("  POST /piece/upload  /quality  /fracture  /match     GET /report?piece_id=  /state")
     srv.serve_forever()
 
 

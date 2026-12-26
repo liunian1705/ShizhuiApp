@@ -171,10 +171,10 @@
   <aside id="sidebar">
     <div class="side-head">
       <div class="brand">拾缀<span>SHIZHUI</span></div>
-      <div class="side-sub">大屏 3D 拼合预览 · 与手机 App 共用同一份演示数据</div>
+      <div class="side-sub">大屏 3D 拼合预览 · 数据与模型来自真实板端分析结果</div>
     </div>
     <div class="side-tip">点击左侧候选切换拼合模型；拖动旋转、滚轮缩放，按空格开关自动旋转。</div>
-    <div id="list" class="list"><div class="loading">加载演示数据…</div></div>
+    <div id="list" class="list"><div class="loading">加载板端分析结果…</div></div>
     <div class="side-foot">
       <div class="notice" id="notice"></div>
       <a href="/live">实时监测</a> · <a href="/">← 返回数据页</a>
@@ -552,11 +552,21 @@ function updateHud(piece, cand) {
 function setSection(piece, cand) {
   if (cand && cand.section_img) {
     $('sectionImg').src = '/assets/' + cand.section_img;
-    $('sectionCap').textContent = piece.id + ' × ' + cand.piece_id + ' · 断口配准剖面（演示示意）';
+    $('sectionCap').textContent = piece.id + ' × ' + cand.piece_id + ' · 断口配准剖面（板端真实结果）';
   } else {
     $('sectionImg').removeAttribute('src');
     $('sectionCap').textContent = '暂无剖面图';
   }
+}
+
+function assetUrl(u) {
+  const s = String(u || '');
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return s.charAt(0) === '/' ? s : '/' + s.replace(/^\/+/, '');
+}
+function singleMeshUrl(piece) {
+  return assetUrl((piece && piece.mesh) || ('assets/20_mesh/' + encodeURIComponent((piece && piece.id) || '') + '.glb'));
 }
 
 function selectCandidate(piece, cand) {
@@ -568,9 +578,11 @@ function selectCandidate(piece, cand) {
   setSection(piece, cand);
   playSound();
   if (cand.pair_glb) {
-    loadModel('/' + cand.pair_glb, cand);
+    loadModel(assetUrl(cand.pair_glb), cand);
   } else {
-    loadModel('/models/piece.glb', null);
+    // 板端没返回拼合 GLB 时只显示其实测单片模型，不伪造拼合结果
+    loadModel(singleMeshUrl(piece), null);
+    setStatus('板端未返回拼合模型，当前显示真实单片网格', true, 3200);
   }
 }
 
@@ -581,7 +593,7 @@ function selectSingle(piece) {
   history.replaceState(null, '', '#' + piece.id + '-single');
   updateHud(piece, null);
   setSection(piece, null);
-  loadModel('/models/piece.glb', null);
+  loadModel(singleMeshUrl(piece), null);
 }
 
 function stepSelection(delta) {
@@ -629,7 +641,7 @@ function buildList() {
 
   const pieces = state.pieces || [];
   if (!pieces.length) {
-    list.innerHTML = '<div class="loading">没有演示数据</div>';
+    list.innerHTML = '<div class="loading">板端暂无分析结果：请先在手机 App 发起一次采集/匹配任务</div>';
     return;
   }
   for (const p of pieces) pieceNames[p.id] = p.name || '';
@@ -776,13 +788,13 @@ animate();
     for (const p of (state.pieces || [])) {
       if (!notice && p.notice) notice = p.notice;
     }
-    $('notice').textContent = notice || '演示数据：拼合模型为程序合成，不代表真实配准精度';
+    $('notice').textContent = notice || '数据来源：板端真实分析结果（/api/state ← 板端 /state）；模型与剖面来自板端 /assets';
     buildList();
     applyHash();
   } catch (e) {
     console.error(e);
-    $('list').innerHTML = '<div class="loading">加载失败，请确认已运行 tools/mock-server.js</div>';
-    showError('无法加载演示数据：' + (e && e.message ? e.message : e));
+    $('list').innerHTML = '<div class="loading">加载失败：电脑端无法读取板端 /state，请确认 board/code/match/server.py 已启动并设置了 BOARD_URL</div>';
+    showError('无法加载板端分析结果：' + (e && e.message ? e.message : e));
   }
 })();
 </script>

@@ -1,10 +1,10 @@
 # 拾缀 · Shizhui
 
-> 文物碎片缀合（拼对）演示客户端 · HarmonyOS / ArkTS
+> 文物碎片缀合（拼对）客户端 · HarmonyOS / ArkTS
 
 「拾缀」把板端（RK3588）算出的 Top-3 拼合候选，以考古人员能判断的方式呈现出来：3D 查看待缀合碎片，
 逐条给出「形 / 纹 / 文」三项证据分、RMSE 与接触面积，并支持人工给出否决理由（人在回路）。
-真实任务链路不会回落到内置演示数据（板端匹配失败会明确提示）；首页保留的「演示数据」入口只用于离线浏览界面。
+真实任务链路不会回落到内置演示数据（板端匹配失败会明确提示）；App 首页保留的「演示数据」入口只用于离线浏览界面。电脑端只展示板端真实分析结果，不内置任何示例候选或报告数据。
 
 > 这是按《文物碎片缀合 · 项目实施指南》做的版本：**引导 / 采集 / 候选 / 详情 / 历史 / 任务流 / 建议书** 页面已可用，
 > 分布式流转仍在路线图中。演示数据均为示意，不是真实匹配结果。
@@ -12,7 +12,7 @@
 ## 功能
 
 - **引导页**：板端地址手填 / **扫码填入**、连通检测、板端版本（`GET /version`，可选）、演示/板端数据源切换、碎片选择、今日处理/接受/否决/新增、最近记录
-- **新建碎片**：自动取下一个片号（可改）、选择关联的演示数据组，保存后直接进入候选流程
+- **新建碎片**：自动取下一个片号（可改）、选择关联的离线演示数据组（仅演示模式），保存后直接进入候选流程
 - **候选页**：`Component3D` 查看**真实 3D 模型**（板端模式按候选 `pair_glb` 下载两片拼合 GLB 到应用沙盒加载，缺失时加载本次重建的 `20_mesh/<片号>.glb` 单片；内置示例模型仅在显式演示模式使用）；点选候选卡片切换该候选的**双片拼合预览**（演示资产带 0.45s 吸附动画与音效，可开关匹配线与接触带、可重播），卡片高亮当前预览项，"查看详情"仍进详情页；Top-3 候选含综合分、形/纹/文三根分数条、RMSE、接触面积；低置信度提示；断口旋转对称（方向不唯一）时同时显示原始匹配强度并提示人工定向
 - **详情页**：配准剖面图（`section_img`）、三项证据、接受 / 否决（四选一理由）
 - **人在回路**：接受与否决写入本地记录，可一键导出 CSV（`piece_id,candidate_id,action,reason,score,time`）
@@ -21,9 +21,9 @@
 - **板端任务流（方案 A / B 可选）**：分析前选择分析方式——**双片互拼**（方案 A：上传两个碎片视频，板端分别重建后互相比对，返回两片拼接结果）或**库内比对**（方案 B：上传一个新碎片视频，与所选数据库中的预导入碎片比对）；`/quality → /piece/upload → /fracture → /match → /report/pdf` 五步串行，带步骤进度、耗时、超时与失败重试；没有采集页时可直接选手机里的视频/基准卡照片跑通全链路
 - **缀合建议书（PDF）**：板端按 A4 八页生成（封面、结论摘要、候选清单、形/纹证据、采集质量、人工核验、方法与限制），手机 `GET /report/pdf` 拉取、本地缓存后用 PDF Kit 的 `PdfView` 预览，可交给系统分享；报告编号形如 `R-20261206-P07-001`
 - **历史页**：今日/接受率/否决统计、**否决理由分布**、按碎片汇总、完整记录列表、CSV 导出、清空
-- **双数据源**：板端 `POST /match` 优先，失败自动回落 `rawfile/mock` 演示数据
+- **双数据源**：板端 `POST /match` 优先；真实任务失败会明确报错、不自动回落；仅 App 显式演示模式读取 `rawfile/mock` 离线示例
 - **平板适配**：宽度 ≥ 720vp 时自动切换为「左 3D / 右 候选」双栏
-- **电脑端演示服务**：没有板子时用电脑冒充板端，同一份数据在浏览器大屏展示（见下文）
+- **电脑端桥接与实时大屏**：电脑端不提供示例数据，`/api/state`、`/3d`、`/live` 全部来自板端真实分析（板端 `/state` 与 SSE 任务推送，见下文）
 
 ## 环境要求
 
@@ -48,40 +48,29 @@
 
 > 首次打开若提示 SDK / 插件版本不匹配，用 DevEco 的 SDK Manager 补装 **API 26** 组件。
 
-## 没有板子时：用电脑演示
+## 电脑端桥接 + 实时大屏（不提供示例数据）
 
-`tools/mock-server.js` 用电脑模拟板端，提供 `/match`、`/assets` 等接口，并在浏览器里展示同一份候选数据：
+`tools/mock-server.js` 是电脑端桥接服务，它**不产生任何候选或报告数据**：
 
-```powershell
-# 方式一：双击 tools\start-mock-server.bat（会自动找 DevEco 自带 Node）
-# 方式二：命令行
-node tools/mock-server.js          # 默认 8080
-```
-
-启动后终端会打印地址：
-
-- 电脑浏览器打开 `http://localhost:8080`（答辩时投大屏）
-- **大屏实时监测**：`http://localhost:8080/live` —— 手机 App 拍照分析时，电脑大屏实时接收板端数据：
-  采集质检（帧数/清晰度/过曝/覆盖角度）、碎片参数、断口分析（面积/IoU/边界点）、候选 Top-3 评分，
-  并在 `/match` 返回后自动加载 3D 拼合模型、播放吸附动画。分析仍在板端完成，电脑只接收和显示，
-  不参与计算。技术上是板端 `/events`（SSE）推送，断线时页面自动退回 `/api/live` 轮询。
-  页面右上角「发起任务」也可直接从电脑端发起同一套五步流程（质检 → 上传 → 断口 → 匹配 → 报告），
-  可选手机拍摄的视频/基准卡文件；电脑端这个「发起任务」在不选文件时只用于界面演示（联调占位素材），
-  手机 App 的真实分析任务不使用任何占位素材。
-- 大屏 3D 拼合预览：`http://localhost:8080/3d`（与手机端同一套 `pairs/*.glb`：支持候选切换、自动旋转、拖动/滚轮缩放、吸附动画重播、匹配线/接触带开关、剖面图、音效和全屏）
-- 手机 App 的「板端地址」填 `http://<电脑局域网IP>:8080`
-
-手机与电脑需在同一局域网；Windows 首次运行会弹防火墙提示，选「允许访问」。改完 `rawfile/mock` 下的 JSON，
-刷新网页就生效，不用重新编译 App。
-
-`/report/pdf` 由 `tools/report/report_pdf.py`（Python + Pillow）现场生成；仓库里已带 `tools/mock-reports/P01.pdf`
-与 `P07.pdf` 两份样例，请求这两片时直接返回。生成其它碎片需要电脑有 Python 3 + Pillow：
+- 必须设置 `BOARD_URL`（板端服务地址，如 `http://192.168.x.x:8080`），未设置会直接退出，避免误连到假数据；
+- `/api/state`、首页 `/`、`/3d` 的数据全部来自板端 `GET /state`（板端真实分析的 `20_mesh` / `40_match` 资产经 `/assets/` 代理）；
+- `/match`、`/quality`、`/piece/upload`、`/fracture`、`/report/pdf`、`/report`、`/libraries` 全部转发/桥接到板端或真实重建，不再返回内置示例数据；`/models/` 已禁用（404）。
 
 ```powershell
-pip install pillow
-$env:PYTHON="python"          # 可选：指定 Python 路径
-node tools/mock-server.js     # 再请求 /report/pdf?piece_id=P03
+# 电脑桥接 + 大屏（端口 8090，板端服务需已启动）
+$env:BOARD_URL = 'http://<板端IP>:8080'
+$env:SHIZHUI_RECON = 'auto'      # auto | off | require，见下文
+node tools/mock-server.js 8090
 ```
+
+- 电脑浏览器打开 `http://localhost:8090`：板端真实分析结果总览（数据来自 `/api/state` → 板端 `/state`，不是 mock 文件）。
+- **大屏实时监测**：`http://localhost:8090/live` —— 手机/电脑发起任务时实时显示五步进度、采集质检、碎片参数、断口分析、候选 Top-3 评分，并在 `/match` 返回后自动加载真实 3D 拼合模型（板端 `pair_glb`，缺失时回退真实单片 `mesh`）；断线退回 `/api/live` 轮询。分析仍在板端完成，电脑只接收和展示。
+- **大屏 3D 拼合预览**：`http://localhost:8090/3d` —— 模型与剖面图来自板端 `pair_glb` / `mesh` / `section_img`，经桥接 `/assets/` 代理；支持候选切换、自动旋转、拖动/滚轮缩放、吸附动画重播、匹配线/接触带开关、剖面图、音效和全屏。
+- **发起任务**：页面右上角「发起任务」可选择「双片互拼」或「库内比对」，必须选真实视频/基准卡文件，并走真实的 COLMAP 重建 + 板端质检/断口/匹配/报告，不使用占位素材。
+- 手机 App 的「板端地址」填 `http://<电脑局域网IP>:8090`（经桥接后大屏可见）；也可直连板端 8080（此时电脑大屏不参与展示）。
+- 同一台电脑上同时跑板端和桥接时，桥接用 8090、板端用 8080，避免端口冲突。
+
+手机与电脑需在同一局域网；Windows 首次运行会弹防火墙提示，选「允许访问」。
 
 ## 接入真实板端算法（电脑重建 + 板端分析 + 电脑大屏）
 
@@ -139,11 +128,11 @@ node tools/mock-server.js 8090
 │       │   ├── model/Candidate.ets         候选数据契约
 │       │   └── model/Records.ets           处理记录契约
 │       └── resources/
-│           ├── rawfile/mock/candidates_P03.json   演示数据（P01/P07 同）
-│           ├── rawfile/mock/sections/*.png        配准剖面示意图
-│           └── rawfile/models/piece.glb           演示用碎陶片模型
-├── tools/mock-server.js         电脑端演示数据服务
-├── tools/mock-libraries/        电脑演示服务的用户数据库运行时数据（不入库）
+│           ├── rawfile/mock/candidates_P03.json   离线演示数据（App 显式演示模式使用，P01/P07 同）
+│           ├── rawfile/mock/sections/*.png        离线配准剖面示意图
+│           └── rawfile/models/piece.glb           离线演示用碎陶片模型
+├── tools/mock-server.js         电脑端桥接服务（唯一数据来源是板端，不自带演示数据）
+├── tools/mock-libraries/        桥接服务的用户数据库运行时数据（不入库）
 ├── tools/web/viewer3d.html      大屏 3D 拼合预览页（three.js 已本地化到 tools/web/vendor/）
 ├── tools/web/live.html          大屏实时监测页（SSE 实时接收板端数据 + 3D 拼合结果）
 ├── tools/report/report_pdf.py   建议书 PDF 生成器（Pillow 画 A4 八页）
@@ -211,18 +200,18 @@ node tools/mock-server.js 8090
 | `/report` | GET | `?piece_id=P03` | 缀合建议书（JSON，页面原样展示） |
 | `/report/pdf` | GET | `?piece_id=P03[&fresh=1]` | A4 八页 PDF（`application/pdf`）；`fresh=1` 强制重新生成 |
 
-### 用户碎片数据库（电脑演示服务）
+### 用户碎片数据库（电脑桥接服务）
 
 | 接口 | 方法 | 说明 |
 | --- | --- | --- |
-| `/libraries` | GET | 列出所有数据库（首次启动自动生成含 P01/P03/P07 的「演示库」） |
+| `/libraries` | GET | 列出所有数据库（初始为空，由用户新建命名） |
 | `/libraries` | POST | 新建数据库 `{name}` |
 | `/libraries/{id}/rename` | POST | 重命名 `{name}` |
 | `/libraries/{id}` | DELETE | 删除整个数据库及其模型文件 |
 | `/libraries/{id}/pieces` | POST | multipart 导入碎片：`meta`（`{piece_id, name, material, ...}`）+ `model`（`.glb`）；同片号覆盖 |
 | `/libraries/{id}/pieces/{piece}` | DELETE | 从库中删除一个碎片 |
 
-电脑端演示服务的 `library` 匹配是用库中片段的展示信息合成演示分数；真实的几何/纹饰匹配仍由板端算法完成，App 与电脑端只负责上传、选择与展示。
+`library` 模式由板端 `rank.py` 对库内碎片做真实几何/纹饰匹配（桥接会先把库内 GLB 同步到板端 `/piece/upload` + `/fracture`），电脑端只负责保存库与转发，不再合成演示分数。
 
 App 端任务流在「引导页 → 任务流」：五步串行，显示每步耗时，失败可重试。上传走内存 multipart，
 **单文件上限 100 MB**（采集页 1080p / 8 Mbps 录制，10 秒约 10 MB、20 秒约 20 MB）；
@@ -246,10 +235,10 @@ CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 
 仓库不提交签名。按「快速开始」第 4 步开启自动签名；`.sign/`、`local.properties` 都已被 `.gitignore` 忽略。
 
 **连板端失败？**
-确认手机与板端同网段、地址端口正确、`/match` 已启动；失败时自动回到演示模式并给出提示。
+确认手机与板端同网段、地址端口正确、`/match` 已启动；板端匹配失败会明确报错，不会自动回落到演示数据。
 地址输入会自动去掉首尾空格与末尾斜杠、缺少 `http://` 时自动补全（避免拼出
 `//quality` 导致第一步 404）；任务页失败提示会带上具体原因（如 `HTTP 404`、超时）。
-用电脑模拟板端时，务必保持 `node tools/mock-server.js` 窗口运行，并允许 Windows 防火墙中的 Node.js 入站。
+用电脑桥接时，务必保持 `node tools/mock-server.js` 窗口运行，且设置正确 `BOARD_URL`、板端服务已启动，并允许 Windows 防火墙中的 Node.js 入站。
 
 **导出 CSV 没反应？**
 导出会弹系统保存框，选目录后保存；模拟器上没有文件选择器时可能不可用，请用真机。
@@ -264,8 +253,8 @@ CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 
 - 设备没有 PDF Kit 时，报告页不再崩溃：会自动降级为缓存提示，并可用「浏览器」直接打开板端 `/report/pdf`；分享依赖系统有 PDF 接收方
 - 分布式流转（手机 → 平板）未实现
 - 「我的数据库」由电脑桥接服务（`tools/mock-libraries/`）持久化；导入的 GLB 会同步到板端 `/piece/upload` + `/fracture` 后才能参与板端 `library` 模式真实匹配，删除/改名暂未同步板端
-- 真实板端匹配需要 `board/requirements-board.txt` 依赖；电脑端重建需要 COLMAP + Open3D（`board/requirements-pc.txt`）；手机端结果页会按板端返回的 `pair_glb` 下载真实 GLB 到应用沙盒后加载（缺失时加载 `20_mesh/<片号>.glb` 真实重建单片），只有显式演示数据才使用 rawfile 示例模型
-- 3D 模型与剖面图在演示模式下为示意；`rawfile/models/pairs/*.glb` 与 `rawfile/audio/snap.wav` 由 `tools/make_demo_assets.py` 从 `piece.glb` 程序化切分生成，仅用于演示
+- 真实板端匹配需要 `board/requirements-board.txt` 依赖；电脑端重建需要 COLMAP + Open3D（`board/requirements-pc.txt`）；手机端结果页会按板端返回的 `pair_glb` 下载真实 GLB 到应用沙盒后加载（缺失时加载 `20_mesh/<片号>.glb` 真实重建单片），只有 App 显式演示模式才使用 rawfile 示例模型
+- 电脑端不提供任何演示/示例候选或 3D 模型，只展示板端真实分析结果；App 显式演示模式下的模型与剖面图为示意（`rawfile/models/pairs/*.glb` 与 `rawfile/audio/snap.wav` 由 `tools/make_demo_assets.py` 从 `piece.glb` 程序化切分生成）
 
 ## 许可证
 

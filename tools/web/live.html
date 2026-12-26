@@ -124,8 +124,8 @@
   .hist-row time { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 
   .run-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--muted); }
-  .run-row label { flex: 0 0 42px; }
-  .run-row select, .run-row input[type="file"] {
+  .run-row label { flex: 0 0 64px; }
+  .run-row select, .run-row input[type="file"], .run-row input[type="text"] {
     flex: 1 1 auto; min-width: 0; font: inherit; font-size: 12px; color: #cfe0f3;
     background: #0f1924; border: 1px solid #223244; border-radius: 7px; padding: 4px 6px;
   }
@@ -147,7 +147,7 @@
   }
   .modal-mask.show { display: flex; }
   .modal-box {
-    width: 440px; max-width: calc(100vw - 40px); background: var(--panel-2); border: 1px solid var(--line-2);
+    width: 460px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); overflow: auto; background: var(--panel-2); border: 1px solid var(--line-2);
     border-radius: 14px; padding: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, .55);
   }
 
@@ -301,14 +301,22 @@
 <div class="modal-mask" id="runModal">
   <div class="modal-box">
     <div class="panel-head"><h2>电脑端发起任务</h2><button class="toplink" id="btnCloseRun">关闭</button></div>
-    <div class="run-row"><label>碎片</label><select id="runPiece"></select></div>
-    <div class="run-row"><label>模式</label><select id="runMode">
+    <div class="run-row"><label>比对方式</label><select id="runCompare">
+      <option value="pair">双片互拼（上传两个碎片视频比对）</option>
+      <option value="library">库内比对（上传一个新碎片，与我的数据库比对）</option>
+    </select></div>
+    <div class="run-row" id="rowLibrary"><label>数据库</label><select id="runLibrary"></select></div>
+    <div class="run-row"><label>碎片 A</label><input type="text" id="runPieceA" value="P03" placeholder="新碎片编号，如 P03"></div>
+    <div class="run-row" id="rowPieceB"><label>碎片 B</label><input type="text" id="runPieceB" value="P07" placeholder="候选碎片编号，如 P07"></div>
+    <div class="run-row" id="rowVideoA"><label>视频 A</label><input type="file" id="runVideoA" accept="video/*"></div>
+    <div class="run-row" id="rowCardA"><label>基准卡 A</label><input type="file" id="runCardA" accept="image/*"></div>
+    <div class="run-row" id="rowVideoB"><label>视频 B</label><input type="file" id="runVideoB" accept="video/*"></div>
+    <div class="run-row" id="rowCardB"><label>基准卡 B</label><input type="file" id="runCardB" accept="image/*"></div>
+    <div class="run-row"><label>拍摄模式</label><select id="runMode">
       <option value="quick">快速（无尺度匹配）</option>
       <option value="product">精细（ArUco 换算 mm）</option>
     </select></div>
-    <div class="run-row"><label>视频</label><input type="file" id="runVideo" accept="video/*"></div>
-    <div class="run-row"><label>基准卡</label><input type="file" id="runCard" accept="image/*"></div>
-    <div class="muted">不选文件时用占位素材，与手机端“联调模式”一致；真实板端会严格质检。手机端拍摄的视频也可在这里选入。</div>
+    <div class="muted" id="runHint">上传 2 段真实碎片视频 + 基准卡照片；第①步由板端严格质检，第②步由电脑 COLMAP 重建并把真实 GLB 交给板端分析。</div>
     <button class="run-btn" id="btnRun">开始分析（五步）</button>
     <div class="run-log" id="runLog"></div>
     <div class="run-report" id="runReport"></div>
@@ -908,6 +916,7 @@ function connectEvents() {
 /* ---------------- 电脑端发起任务（与手机端 JobPage 相同五步接口） ---------------- */
 let runBusy = false;
 let reportUrl = '';
+const runLibraries = [];
 async function runFetchJson(url, opts) {
   const res = await fetch(url, opts);
   const text = await res.text();
@@ -920,8 +929,79 @@ async function runFetchJson(url, opts) {
     return null;
   }
 }
+function syncRunMode() {
+  const lib = $('runCompare').value === 'library';
+  $('rowLibrary').style.display = lib ? '' : 'none';
+  $('rowPieceB').style.display = lib ? 'none' : '';
+  $('rowVideoB').style.display = lib ? 'none' : '';
+  $('rowCardB').style.display = lib ? 'none' : '';
+  $('runHint').textContent = lib
+    ? '上传 1 段新碎片真实视频 + 基准卡；电脑 COLMAP 重建后，交给板端在该数据库已导入的真实碎片模型中匹配。'
+    : '上传 2 段真实碎片视频 + 基准卡；电脑依次 COLMAP 重建，再由板端做两片互拼匹配。不选文件无法开始。';
+}
+async function loadRunLibraries() {
+  try {
+    const doc = await runFetchJson('/libraries');
+    const list = (doc && doc.libraries) || [];
+    runLibraries.length = 0;
+    list.forEach((l) => runLibraries.push(l));
+    $('runLibrary').innerHTML = list.length
+      ? list.map((l) => '<option value="' + esc(l.id) + '">' + esc(l.name) + '（' + esc(String((l.pieces || []).length)) + ' 个碎片）</option>').join('')
+      : '<option value="">（电脑端无数据库，请先在 App「我的数据库」创建并导入碎片）</option>';
+  } catch (e) {
+    $('runLibrary').innerHTML = '<option value="">（读取数据库失败：' + esc((e && e.message) || String(e)) + '）</option>';
+  }
+}
+function buildRunMeta(pieceId, q, mode, fileName) {
+  const qm = (q && q.metrics) || {};
+  const meta = {
+    piece_id: pieceId,
+    material: 'ceramic',
+    capture_mode: mode === 'quick' ? 'quick' : 'product',
+    scale_source: mode === 'quick' ? 'none' : 'aruco',
+    card_version: 'v1',
+    reference: 'A4 · 40 mm ArUco',
+    shot_date: new Date().toISOString().slice(0, 10),
+    operator: 'PC',
+    n_frames: Number((q && q.n_frames) || 0),
+    quality: {
+      pass: !!(q && q.pass),
+      lap_var_median: qm.lap_var_median,
+      overexp_ratio: qm.overexp_ratio,
+      underexp_ratio: qm.underexp_ratio
+    },
+    notes: 'PC 真实上传：' + (fileName || 'raw.mp4')
+  };
+  return meta;
+}
 async function runPipeline() {
   if (runBusy) return;
+  const lines = [];
+  const log = (txt) => {
+    lines.push(txt);
+    $('runLog').innerHTML = lines.join('\n');
+  };
+  const compare = $('runCompare').value === 'library' ? 'library' : 'pair';
+  const mode = $('runMode').value || 'quick';
+  const pieceA = ($('runPieceA').value || '').trim();
+  const pieceB = ($('runPieceB').value || '').trim();
+  const libId = $('runLibrary').value || '';
+  const vfA = $('runVideoA').files && $('runVideoA').files[0];
+  const cfA = $('runCardA').files && $('runCardA').files[0];
+  const vfB = $('runVideoB').files && $('runVideoB').files[0];
+  const cfB = $('runCardB').files && $('runCardB').files[0];
+  const fail = (msg) => {
+    lines.push('<span class="bad">失败：' + esc(msg) + '</span>');
+    $('runLog').innerHTML = lines.join('\n');
+    $('runModal').classList.add('show');
+  };
+  if (!pieceA) { fail('请填写碎片 A 编号'); return; }
+  if (compare === 'pair' && !pieceB) { fail('双片互拼需要填写碎片 B 编号'); return; }
+  if (compare === 'pair' && pieceB === pieceA) { fail('碎片 B 不能与碎片 A 相同'); return; }
+  if (!vfA || !cfA) { fail('请选择碎片 A 的真实视频与基准卡照片（不允许占位素材）'); return; }
+  if (compare === 'pair' && (!vfB || !cfB)) { fail('请选择碎片 B 的真实视频与基准卡照片（不允许占位素材）'); return; }
+  if (compare === 'library' && !libId) { fail('请选择要比对的用户数据库（可先在 App「我的数据库」创建并导入碎片）'); return; }
+
   runBusy = true;
   const btn = $('btnRun');
   btn.disabled = true;
@@ -929,79 +1009,75 @@ async function runPipeline() {
   $('runLog').innerHTML = '';
   $('runReport').innerHTML = '';
   $('reportLink').style.display = 'none';
-  const piece = $('runPiece').value || 'P07';
-  const mode = $('runMode').value || 'quick';
-  const lines = [];
-  const step = (txt) => {
-    lines.push(txt);
-    $('runLog').innerHTML = lines.join('\n');
-  };
-  step('开始：' + esc(piece) + '（' + (mode === 'quick' ? '快速' : '精细') + '）');
+  const jobId = 'PC' + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 900 + 100);
+  const jhead = { 'X-Job-Id': jobId };
   const started = Date.now();
+  log('任务 ' + esc(jobId) + ' · ' + (compare === 'library' ? '库内比对（库 ' + esc(libId) + '）' : '双片互拼') +
+    ' · ' + esc(pieceA) + (compare === 'pair' ? ' × ' + esc(pieceB) : '') +
+    ' · ' + (mode === 'quick' ? '快速' : '精细'));
   try {
-    // ① 质检 /quality：视频 + 基准卡
-    const fd1 = new FormData();
-    const vf = $('runVideo').files && $('runVideo').files[0];
-    const cf = $('runCard').files && $('runCard').files[0];
-    fd1.append('raw.mp4', vf || new Blob(['shizhui demo video'], { type: 'video/mp4' }), vf ? vf.name : 'demo_video.mp4');
-    fd1.append('card.jpg', cf || new Blob(['shizhui demo card'], { type: 'image/jpeg' }), cf ? cf.name : 'demo_card.jpg');
-    const q = await runFetchJson('/quality', { method: 'POST', body: fd1 });
-    if (!q || !q.pass) {
-      throw new Error('质检未通过：' + ((q && q.reason) || 'unknown'));
-    }
-    step('① 质检通过 · ' + esc(String(q.n_frames)) + ' 帧');
+    const todo = compare === 'pair'
+      ? [{ id: pieceA, video: vfA, card: cfA, label: 'A' }, { id: pieceB, video: vfB, card: cfB, label: 'B' }]
+      : [{ id: pieceA, video: vfA, card: cfA, label: 'A' }];
+    for (const p of todo) {
+      log('【碎片 ' + esc(p.label) + '：' + esc(p.id) + '】');
+      // ① 质检 /quality：视频 + 基准卡 + piece_id
+      const fd1 = new FormData();
+      fd1.append('piece_id', p.id);
+      fd1.append('raw.mp4', p.video, p.video.name || 'raw.mp4');
+      fd1.append('card.jpg', p.card, p.card.name || 'card.jpg');
+      log('① 质检上传中…');
+      const q = await runFetchJson('/quality', { method: 'POST', headers: jhead, body: fd1 });
+      if (!q || !q.pass) {
+        throw new Error(esc(p.id) + ' 质检未通过：' + ((q && q.reason) || 'unknown') + ((q && q.suggestion) ? '（' + q.suggestion + '）' : ''));
+      }
+      const qm = q.metrics || {};
+      log('① 质检通过 · ' + esc(String(q.n_frames)) + ' 帧 · 清晰度中位 ' + fmt(qm.lap_var_median, 1) +
+        ' · 过曝 ' + (qm.overexp_ratio !== undefined ? (Number(qm.overexp_ratio) * 100).toFixed(2) + '%' : '—'));
 
-    // ② 上传 /piece/upload：模型 + meta.json
-    const glbRes = await fetch('/models/piece.glb');
-    if (!glbRes.ok) {
-      throw new Error('读取 piece.glb 失败 HTTP ' + glbRes.status);
-    }
-    const glbBuf = await glbRes.arrayBuffer();
-    const meta = {
-      piece_id: piece,
-      material: 'ceramic',
-      capture_mode: mode === 'quick' ? 'quick' : 'product',
-      scale_source: mode === 'quick' ? 'none' : 'aruco',
-      card_version: 'v1',
-      thickness_mm: 6.2,
-      max_chord_mm: 78.4,
-      reference: '',
-      shot_date: '2026-12-05',
-      operator: 'PC',
-      n_frames: 38,
-      quality: { pass: true, lap_var_median: 214.7, overexp_ratio: 0.004, coverage_deg: 182 },
-      notes: 'PC 演示任务'
-    };
-    const fd2 = new FormData();
-    fd2.append('model', new Blob([glbBuf], { type: 'model/gltf-binary' }), piece + '.glb');
-    fd2.append('meta.json', new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'meta.json');
-    const up = await runFetchJson('/piece/upload', { method: 'POST', body: fd2 });
-    if (!up || !up.ok) {
-      throw new Error('上传失败');
-    }
-    step('② 上传完成 · ' + esc(up.piece_id || piece));
+      // ② 上传 /piece/upload：只传真实 meta.json + piece_id；电脑桥接负责从 raw.mp4 重建 GLB 并交板端
+      const meta = buildRunMeta(p.id, q, mode, p.video.name);
+      const fd2 = new FormData();
+      fd2.append('piece_id', p.id);
+      fd2.append('meta.json', new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'meta.json');
+      log('② 上传元数据，等待电脑 COLMAP 重建 + 板端接收…');
+      const up = await runFetchJson('/piece/upload', { method: 'POST', headers: jhead, body: fd2 });
+      if (!up || !up.ok) {
+        throw new Error(esc(p.id) + ' 上传/重建失败');
+      }
+      log('② 上传完成 · ' + esc(up.piece_id || p.id) + ' · 模型来源 ' + esc(up.model_source || '—') +
+        (up.recon_ms ? ' · 重建 ' + Math.round(Number(up.recon_ms) / 1000) + ' s' : ''));
 
-    // ③ 断口 /fracture
-    const fr = await runFetchJson('/fracture', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ piece_id: piece, auto: true })
-    });
-    step('③ 断口分析 · ' + Number(fr.fracture_area_mm2).toFixed(1) + ' mm² · IoU ' + Number(fr.iou_est).toFixed(2));
+      // ③ 断口 /fracture
+      log('③ 断口分析中…');
+      const fr = await runFetchJson('/fracture', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, jhead),
+        body: JSON.stringify({ piece_id: p.id, auto: true })
+      });
+      log('③ 断口分析 · ' + Number(fr.fracture_area_mm2).toFixed(1) + ' mm² · IoU ' + Number(fr.iou_est).toFixed(2));
+    }
 
-    // ④ 匹配 /match
+    // ④ 匹配 /match（双模式）
+    const matchBody = { piece_id: pieceA, topk: 3, mode: compare };
+    if (compare === 'pair') matchBody.candidate_id = pieceB;
+    else matchBody.library_id = libId;
+    log('④ 板端匹配中…');
     const mt = await runFetchJson('/match', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ piece_id: piece, top_k: 3 })
+      headers: Object.assign({ 'Content-Type': 'application/json' }, jhead),
+      body: JSON.stringify(matchBody)
     });
     const top = mt && mt.candidates && mt.candidates[0];
-    step('④ 匹配完成 · Top1 ' + (top ? esc(top.piece_id) + ' ' + pct(top.score) : '—') + ' · ' + esc(String(mt.elapsed_ms || '—')) + ' ms');
+    log('④ 匹配完成 · Top1 ' + (top ? esc(top.piece_id) + ' ' + pct(top.score) : '无候选') + ' · ' + esc(String(mt.elapsed_ms || '—')) + ' ms');
+    if (!top) throw new Error('板端未返回候选结果');
 
     // ⑤ 报告 /report/pdf
-    const rep = await fetch('/report/pdf?piece_id=' + encodeURIComponent(piece) + '&fresh=0');
+    log('⑤ 生成缀合建议书 PDF…');
+    const rep = await fetch('/report/pdf?piece_id=' + encodeURIComponent(pieceA) + '&fresh=0', { headers: jhead });
     if (!rep.ok) {
-      throw new Error('报告生成失败 HTTP ' + rep.status);
+      const t = await rep.text().catch(() => '');
+      throw new Error('报告生成失败 HTTP ' + rep.status + (t ? ' ' + t.slice(0, 120) : ''));
     }
     const pdfBuf = await rep.arrayBuffer();
     if (reportUrl) {
@@ -1011,19 +1087,18 @@ async function runPipeline() {
     $('runReport').innerHTML = '<a href="' + reportUrl + '" target="_blank">打开缀合建议书 PDF（' + Math.round(pdfBuf.byteLength / 1024) + ' KB）</a>';
     $('reportLink').href = reportUrl;
     $('reportLink').style.display = 'inline-block';
-    step('⑤ 报告已生成 · ' + Math.round(pdfBuf.byteLength / 1024) + ' KB');
-    step('完成 · 用时 ' + ((Date.now() - started) / 1000).toFixed(1) + ' s');
+    log('⑤ 报告已生成 · ' + Math.round(pdfBuf.byteLength / 1024) + ' KB');
+    log('完成 · 用时 ' + ((Date.now() - started) / 1000).toFixed(1) + ' s');
   } catch (e) {
-    lines.push('<span class="bad">失败：' + esc((e && e.message) || String(e)) + '</span>');
-    $('runLog').innerHTML = lines.join('\n');
-    $('runModal').classList.add('show');
+    fail((e && e.message) || String(e));
   } finally {
     runBusy = false;
     btn.disabled = false;
   }
 }
 $('btnRun').addEventListener('click', runPipeline);
-$('btnOpenRun').addEventListener('click', () => $('runModal').classList.add('show'));
+$('btnOpenRun').addEventListener('click', () => { loadRunLibraries(); syncRunMode(); $('runModal').classList.add('show'); });
+$('runCompare').addEventListener('change', syncRunMode);
 $('btnCloseRun').addEventListener('click', () => $('runModal').classList.remove('show'));
 $('runModal').addEventListener('click', (e) => {
   if (e.target === $('runModal')) $('runModal').classList.remove('show');
@@ -1130,16 +1205,13 @@ animate();
     }
   } catch (e) { /* ignore */ }
   const params = new URLSearchParams(location.search);
-  const sel = $('runPiece');
-  const ids = Object.keys(pieceNames);
-  sel.innerHTML = ids.map((id) => '<option value="' + esc(id) + '">' + esc(id) + ' ' + esc(pieceNames[id]) + '</option>').join('') || '<option value="P07">P07</option>';
-  if (pieceNames['P07']) {
-    sel.value = 'P07';
-  }
   const wantPiece = params.get('piece');
-  if (wantPiece && ids.indexOf(wantPiece) >= 0) {
-    sel.value = wantPiece;
+  if (wantPiece) {
+    $('runPieceA').value = wantPiece;
+    $('runPieceB').value = wantPiece === 'P07' ? 'P03' : 'P07';
   }
+  loadRunLibraries();
+  syncRunMode();
   if (params.get('noss') === '1') {
     lastPollOk = true;
   } else {
@@ -1147,9 +1219,6 @@ animate();
   }
   await pollLive();
   setInterval(pollLive, 4000);
-  if (params.get('autorun')) {
-    setTimeout(runPipeline, 500);
-  }
 })();
 </script>
 </body>

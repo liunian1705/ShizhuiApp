@@ -1,14 +1,17 @@
 /**
- * 拾缀 · 电脑端演示数据服务
+ * 拾缀 · 电脑端桥接与实时展示服务（文件名 mock-server.js 为兼容旧命令保留）
  *
- * 作用：没有 RK3588 板子时，用电脑冒充板端，让手机 App 走真实的 HTTP 链路，
- *      同时在电脑浏览器里展示同一份候选数据（答辩时投大屏）。
+ * 作用：电脑端对接真实 RK3588 板端，负责：
+ *   1) 给手机 App 提供同一端口/地址；
+ *   2) 上传视频/模型阶段在电脑上跑 COLMAP 重建，再把 GLB 交给板端分析；
+ *   3) 电脑浏览器 /live 实时监测、/3d 展示真实分析结果与真实拼合 GLB。
+ *   电脑端不再提供演示/示例候选数据；必须设置 BOARD_URL 指向板端。
  *
  * 用法：
- *   node tools/mock-server.js            # 默认 8080 端口
- *   node tools/mock-server.js 9000       # 指定端口
+ *   BOARD_URL=http://<板端IP>:8080 node tools/mock-server.js 8080
+ *   （Windows cmd：set BOARD_URL=http://<板端IP>:8080 && node tools\mock-server.js 8080）
  *
- * 手机 App 里填：http://<本机局域网IP>:8080
+ * 手机 App 的「板端地址」填：http://<本机局域网IP>:8080（默认端口）
  * 电脑浏览器打开：http://localhost:8080
  * 大屏 3D 拼合预览：http://localhost:8080/3d
  * 大屏实时监测：http://localhost:8080/live
@@ -91,18 +94,6 @@ function loadLatestCandidates(pieceId) {
 // 每个数据库有 id、名称、若干预导入碎片模型；持久化在 tools/mock-libraries/。
 // 真实板端把同样的结构放到 SQLite / 文件目录即可，App 只依赖下面这些 HTTP 接口。
 
-function seedLibraryPieces() {
-  return loadPieces().map(function (p) {
-    return {
-      piece_id: p.id,
-      name: p.name,
-      origin: 'builtin',
-      size: 0,
-      imported_at: nowIso()
-    };
-  });
-}
-
 function writeLibraries(data) {
   fs.mkdirSync(LIB_DIR, { recursive: true });
   fs.writeFileSync(LIB_FILE, JSON.stringify(data, null, 2), 'utf8');
@@ -112,21 +103,18 @@ function readLibraries() {
   try {
     const data = readJson(LIB_FILE);
     if (data && Array.isArray(data.libraries)) {
+      // 旧版本自动塞入的「演示库/builtin 碎片」不是用户导入的真实模型，读入时清掉
+      data.libraries.forEach(function (l) {
+        l.pieces = (l.pieces || []).filter(function (p) { return p.origin !== 'builtin'; });
+      });
+      data.libraries = data.libraries.filter(function (l) {
+        return !(l.id === 'lib_demo' && (!l.pieces || l.pieces.length === 0));
+      });
       return data;
     }
   } catch (e) {
   }
-  const seed = {
-    libraries: [
-      {
-        id: 'lib_demo',
-        name: '演示库',
-        created_at: nowIso(),
-        updated_at: nowIso(),
-        pieces: seedLibraryPieces()
-      }
-    ]
-  };
+  const seed = { libraries: [] };
   try {
     writeLibraries(seed);
   } catch (e) {
@@ -151,10 +139,6 @@ function findLibrary(id) {
 }
 
 function pieceDisplayName(pieceId) {
-  const builtin = loadPieces().find(function (p) { return p.id === pieceId; });
-  if (builtin) {
-    return builtin.name;
-  }
   const libs = readLibraries().libraries;
   for (let i = 0; i < libs.length; i++) {
     const hit = (libs[i].pieces || []).find(function (p) { return p.piece_id === pieceId; });
@@ -253,6 +237,16 @@ const PC_DATA_DIR = process.env.SHIZHUI_PC_DATA
   : path.join(__dirname, 'pc-data');
 const RECON_MODE = String(process.env.SHIZHUI_RECON || 'auto').toLowerCase(); // auto | off | require
 const RECON_DIR = path.join(ROOT, 'board', 'code', 'recon');
+if (!BRIDGE) {
+  console.error('');
+  console.error('错误：未设置 BOARD_URL，电脑端不提供演示/示例数据。');
+  console.error('请先启动 RK3588 板端（默认 8080），然后设置板端地址再启动本服务：');
+  console.error('  Windows PowerShell:  $env:BOARD_URL="http://<板端IP>:8080"; node tools/mock-server.js 8080');
+  console.error('  Windows cmd:         set BOARD_URL=http://<板端IP>:8080 && node tools\\mock-server.js 8080');
+  console.error('  如板端与电脑同机：板端用 python board/code/match/server.py 8081，本服务用 BOARD_URL=http://127.0.0.1:8081 node tools/mock-server.js 8080');
+  console.error('');
+  process.exit(1);
+}
 
 function boardRequest(method, relPath, body, contentType, timeoutMs) {
   return new Promise(function (resolve, reject) {
@@ -552,7 +546,7 @@ function bridgeMatch(req, res, input) {
       .map(function (p) { return p.piece_id; });
     libraryName = lib.name || '';
     if (!pieces.length) {
-      sendJson(res, 400, { error: '该数据库还没有已导入的模型（演示内置碎片未同步到板端）' });
+      sendJson(res, 400, { error: '该数据库还没有已导入的模型，请先在「我的数据库」上传真实碎片 GLB' });
       return;
     }
   }
@@ -1006,19 +1000,56 @@ function rememberCandidates(out) {
   }
 }
 
-function state() {
-  const pieces = loadPieces().map(function (p) {
-    const data = loadCandidates(p.id);
+function normalizeStateCandidate(c) {
+  const out = Object.assign({}, c || {});
+  if (out.pair_glb && !/^https?:\/\//i.test(String(out.pair_glb)) && !String(out.pair_glb).startsWith('/')) {
+    out.pair_glb = 'assets/' + String(out.pair_glb).replace(/^assets\//, '').replace(/^\/+/, '');
+  }
+  if (out.section_img) {
+    out.section_img = String(out.section_img).replace(/^assets\//, '').replace(/^\/+/, '');
+  }
+  return out;
+}
+
+/**
+ * 电脑端 /api/state 的唯一数据来源：板端 GET /state 返回的真实分析结果
+ * （board/code/match/server.py 从 data/50_out/candidates_*.json 读取）。
+ * 不使用 rawfile/mock 或任何本地示例候选。
+ */
+function fetchBoardState() {
+  return boardRequest('GET', '/state', null, null, 12000).then(function (resp) {
+    if (resp.status !== 200) {
+      throw new Error('板端 /state HTTP ' + resp.status + ' ' + resp.body.toString('utf8').slice(0, 160));
+    }
+    let doc;
+    try {
+      doc = JSON.parse(resp.body.toString('utf8') || '{}');
+    } catch (e) {
+      throw new Error('板端 /state 返回的不是 JSON');
+    }
+    const pieces = (doc.pieces || []).map(function (p) {
+      return {
+        id: String(p.id || ''),
+        name: String(p.name || p.id || ''),
+        generated_at: p.generated_at || '',
+        elapsed_ms: p.elapsed_ms || 0,
+        mode: p.mode || '',
+        library_id: p.library_id || '',
+        library_name: p.library_name || '',
+        notice: p.notice || '',
+        mesh: p.mesh || ('assets/20_mesh/' + p.id + '.glb'),
+        candidates: (p.candidates || []).map(normalizeStateCandidate)
+      };
+    }).filter(function (p) { return p.id; });
     return {
-      id: p.id,
-      name: p.name,
-      candidates: data ? data.candidates : [],
-      generated_at: data ? data.generated_at : '',
-      elapsed_ms: data ? data.elapsed_ms : 0,
-      notice: data ? (data.model_notice || '') : ''
+      source: 'board',
+      board_url: BOARD_URL,
+      board_name: doc.name || 'shizhui-board',
+      board_version: doc.version || '',
+      server_time: doc.server_time || nowIso(),
+      pieces: pieces
     };
   });
-  return { pieces: pieces, server_time: new Date().toISOString() };
 }
 
 /* ======================= 实时监测（板端状态推送） ======================= */
@@ -1198,11 +1229,11 @@ function pct(v) {
   return (v * 100).toFixed(1) + '%';
 }
 
-function dashboardHtml() {
-  const data = state();
-  const cards = data.pieces.map(function (p) {
+function dashboardHtml(data) {
+  data = data || { pieces: [] };
+  const cards = (data.pieces || []).map(function (p) {
     const rows = p.candidates.map(function (c) {
-      const img = '/assets/' + c.section_img;
+      const img = c.section_img ? '/assets/' + c.section_img : '';
       return [
         '<tr>',
         '<td class="rank">' + c.rank + '</td>',
@@ -1215,7 +1246,7 @@ function dashboardHtml() {
         '</td>',
         '<td>' + (c.rmse_mm !== undefined ? c.rmse_mm.toFixed(2) + ' mm' : '—') + '</td>',
         '<td>' + (c.contact_ratio !== undefined ? c.contact_ratio.toFixed(2) : '—') + '</td>',
-        '<td><img class="section" src="' + img + '" alt="section"></td>',
+        img ? '<td><img class="section" src="' + img + '" alt="section"></td>' : '<td>—</td>',
         '</tr>'
       ].join('');
     }).join('');
@@ -1237,7 +1268,7 @@ function dashboardHtml() {
     '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
     '<meta http-equiv="refresh" content="5">',
-    '<title>拾缀 · 演示数据</title>',
+    '<title>拾缀 · 电脑端分析结果</title>',
     '<style>',
     'body{margin:0;background:#F5F6F8;color:#1B1F26;font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif}',
     '.wrap{max-width:1100px;margin:0 auto;padding:24px}',
@@ -1246,6 +1277,7 @@ function dashboardHtml() {
     '.hint{background:#FFF9E6;border:1px solid #F2DDA4;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px}',
     '.hint code{background:#fff;border:1px solid #E9ECF2;border-radius:6px;padding:2px 6px}',
     '.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:16px;box-shadow:0 1px 2px rgba(0,0,0,.04)}',
+    '.card.bad{color:#B42318;background:#FFF1F0;border:1px solid #FFD5D2}',
     '.card h2{margin:0;font-size:17px}',
     '.card h2 span{font-size:12px;color:#8A8F99;font-weight:400;margin-left:6px}',
     '.meta{color:#8A8F99;font-size:11px;margin:2px 0 10px}',
@@ -1268,16 +1300,18 @@ function dashboardHtml() {
     '.mini{font-size:11px;color:#4C8DFF;text-decoration:none;margin-left:6px}',
     '.mini:hover{text-decoration:underline}',
     '</style></head><body><div class="wrap">',
-    '<div class="topbar"><h1>拾缀 · 电脑端演示数据</h1>',
+    '<div class="topbar"><h1>拾缀 · 电脑端分析结果</h1>',
     '<div style="display:flex;gap:8px;flex-wrap:wrap">',
     '<a class="btn3d" href="/live" target="_blank">大屏实时监测 →</a>',
     '<a class="btn3d" href="/3d" target="_blank">大屏 3D 拼合预览 →</a>',
     '</div></div>',
-    '<div class="sub">同一份数据同时供手机 App 和本页面使用 · 每 5 秒自动刷新</div>',
+    '<div class="sub">数据来自板端真实分析结果（GET /state）· 每 5 秒自动刷新</div>',
     '<div class="hint">手机 App 的「板端地址」填：' + ips.map(function (u) { return '<code>' + esc(u) + '</code>'; }).join(' 或 ') + '<br>',
+    '本服务（端口 ' + PORT + '）实际对接的板端：<code>' + esc(BOARD_URL) + '</code>；模型/剖面资源通过本服务 /assets 转发自板端。<br>',
     '手机需与电脑在同一局域网；Windows 首次运行可能弹防火墙提示，选择「允许访问」。</div>',
-    cards || '<div class="card">没有找到演示数据</div>',
-    '<footer>数据来源：entry/src/main/resources/rawfile/mock · 演示用，非真实板端输出</footer>',
+    data.error ? '<div class="card bad">' + esc(data.error) + '</div>' : '',
+    cards || '<div class="card">板端暂无分析结果：请先在手机 App 或电脑端「发起任务」跑一次采集/匹配</div>',
+    '<footer>数据来源：板端算法真实输出（' + esc(BOARD_URL) + '/state）· 模型与剖面来自板端 /assets</footer>',
     '</div></body></html>'
   ].join('');
 }
@@ -1307,6 +1341,11 @@ function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Content-Length': Buffer.byteLength(body) });
   res.end(body);
+}
+
+function sendHtml(res, code, html) {
+  res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
+  res.end(html);
 }
 
 function serveReportPdf(req, res, pieceId, fresh) {
@@ -1480,35 +1519,33 @@ const server = http.createServer(function (req, res) {
   }
 
   if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-    const html = dashboardHtml();
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
-    res.end(html);
+    fetchBoardState().then(function (st) {
+      sendHtml(res, 200, dashboardHtml(st));
+    }).catch(function (err) {
+      sendHtml(res, 200, dashboardHtml({ pieces: [], error: '板端 /state 不可达：' + (err && err.message ? err.message : String(err)) }));
+    });
     return;
   }
 
   if (req.method === 'GET' && p === '/version') {
-    if (BRIDGE) {
-      boardRequest('GET', '/version', null, null, 4000).then(function (resp) {
-        const b = bridgeJson(resp);
-        sendJson(res, 200, {
-          version: 'bridge-' + (b.version || '0.0.0'),
-          name: 'shizhui-pc-bridge',
-          bridge: true,
-          board_url: BOARD_URL,
-          board: b
-        });
-      }).catch(function () {
-        sendJson(res, 200, {
-          version: 'bridge-offline',
-          name: 'shizhui-pc-bridge',
-          bridge: true,
-          board_url: BOARD_URL,
-          board_online: false
-        });
+    boardRequest('GET', '/version', null, null, 4000).then(function (resp) {
+      const b = bridgeJson(resp);
+      sendJson(res, 200, {
+        version: 'bridge-' + (b.version || '0.0.0'),
+        name: 'shizhui-pc-bridge',
+        bridge: true,
+        board_url: BOARD_URL,
+        board: b
       });
-      return;
-    }
-    sendJson(res, 200, { version: 'mock-1.0.0', name: 'shizhui-mock' });
+    }).catch(function () {
+      sendJson(res, 200, {
+        version: 'bridge-offline',
+        name: 'shizhui-pc-bridge',
+        bridge: true,
+        board_url: BOARD_URL,
+        board_online: false
+      });
+    });
     return;
   }
 
@@ -1558,7 +1595,7 @@ const server = http.createServer(function (req, res) {
   }
 
   if (req.method === 'GET' && p.startsWith('/models/')) {
-    serveStatic(res, MODELS_DIR, p.slice('/models/'.length));
+    sendJson(res, 404, { error: '电脑端不再提供示例模型；真实模型来自板端 /assets/（如 assets/20_mesh/<pid>.glb、40_match/<A>-<B>/pair.glb）' });
     return;
   }
 
@@ -1568,7 +1605,11 @@ const server = http.createServer(function (req, res) {
   }
 
   if (req.method === 'GET' && p === '/api/state') {
-    sendJson(res, 200, state());
+    fetchBoardState().then(function (st) {
+      sendJson(res, 200, st);
+    }).catch(function (err) {
+      sendJson(res, 502, { source: 'error', pieces: [], error: '板端 /state 不可达：' + (err && err.message ? err.message : String(err)) });
+    });
     return;
   }
 
@@ -1739,12 +1780,8 @@ const server = http.createServer(function (req, res) {
       const pieceId = fname.replace(/\.glb$/i, '');
       const lib = findLibrary(libId);
       const piece = lib && (lib.pieces || []).find(function (p) { return p.piece_id === pieceId; });
-      if (piece) {
-        if (piece.origin === 'builtin') {
-          serveStatic(res, MODELS_DIR, 'piece.glb');
-        } else {
-          serveStatic(res, LIB_DIR, libId + '/' + fname);
-        }
+      if (piece && piece.origin !== 'builtin') {
+        serveStatic(res, LIB_DIR, libId + '/' + fname);
         return;
       }
     }
@@ -1753,26 +1790,22 @@ const server = http.createServer(function (req, res) {
   }
 
   if (req.method === 'GET' && p.startsWith('/assets/')) {
-    if (BRIDGE) {
-      // 板端 section_img / pair_glb 都相对 data 目录，直接代理板端的 /assets/
-      boardRequest('GET', p, null, null, 120000).then(function (resp) {
-        if (resp.status === 200) {
-          res.writeHead(200, {
-            'Content-Type': resp.headers['content-type'] || 'application/octet-stream',
-            'Content-Length': resp.body.length,
-            'Cache-Control': 'no-cache',
-            'Access-Control-Allow-Origin': '*'
-          });
-          res.end(resp.body);
-        } else {
-          serveSection(res, p);
-        }
-      }).catch(function () {
-        serveSection(res, p);
-      });
-      return;
-    }
-    serveSection(res, p);
+    // 板端 section_img / pair_glb / mesh 都相对 data 目录，只转发板端 /assets/，失败不回退示例图
+    boardRequest('GET', p, null, null, 120000).then(function (resp) {
+      if (resp.status === 200) {
+        res.writeHead(200, {
+          'Content-Type': resp.headers['content-type'] || 'application/octet-stream',
+          'Content-Length': resp.body.length,
+          'Cache-Control': 'no-cache',
+          'Access-Control-Allow-Origin': '*'
+        });
+        res.end(resp.body);
+      } else {
+        sendJson(res, resp.status || 502, { error: '板端资源不可用 HTTP ' + resp.status });
+      }
+    }).catch(function (err) {
+      sendJson(res, 502, { error: '无法连接板端资源：' + (err && err.message ? err.message : String(err)) });
+    });
     return;
   }
 
@@ -1790,31 +1823,7 @@ const server = http.createServer(function (req, res) {
         bridgeMatch(req, res, input);
         return;
       }
-      const pieceId = String(input.piece_id || 'P03');
-      const out = buildMatchOutput(input);
-      if (out.error) {
-        sendJson(res, out.code || 400, { error: out.error });
-        return;
-      }
-      rememberCandidates(out);
-      touchLive(req, pieceId);
-      live.mode = out.mode || 'single';
-      live.library_id = out.library_id || '';
-      live.library_name = out.library_name || '';
-      live.pair = out.mode === 'pair' && out.candidate_id ? [pieceId, out.candidate_id] : [];
-      live.candidates = out.candidates;
-      live.elapsed_ms = out.elapsed_ms;
-      setLiveStep('match', 'ok', {
-        elapsed_ms: out.elapsed_ms,
-        generated_at: out.generated_at,
-        mode: live.mode,
-        library_id: live.library_id,
-        library_name: live.library_name,
-        candidates: out.candidates
-      });
-      recordHistory();
-      broadcastLive();
-      sendJson(res, 200, out);
+      bridgeMatch(req, res, input);
     });
     return;
   }
@@ -1826,25 +1835,7 @@ const server = http.createServer(function (req, res) {
     let requestBytes = 0;
     req.on('data', function (chunk) { requestBytes += chunk.length; chunks.push(chunk); });
     req.on('end', function () {
-      if (BRIDGE) {
-        bridgeQuality(req, res, Buffer.concat(chunks));
-        return;
-      }
-      const result = { pass: true, reason: '', suggestion: '', n_frames: 38 };
-      if (String(req.headers['x-job-id'] || '').trim()) {
-        touchLive(req);
-      } else {
-        beginLive();
-      }
-      setLiveStep('quality', 'ok', {
-        pass: result.pass,
-        reason: result.reason,
-        suggestion: result.suggestion,
-        n_frames: result.n_frames,
-        request_bytes: requestBytes
-      });
-      broadcastLive();
-      sendJson(res, 200, result);
+      bridgeQuality(req, res, Buffer.concat(chunks));
     });
     return;
   }
@@ -1853,26 +1844,7 @@ const server = http.createServer(function (req, res) {
     req.on('data', function (chunk) { chunks.push(chunk); });
     req.on('end', function () {
       const buf = Buffer.concat(chunks);
-      if (BRIDGE) {
-        bridgeUpload(req, res, buf);
-        return;
-      }
-      const meta = parseUploadMeta(buf, req.headers['content-type']);
-      let pieceId = meta && meta.piece_id ? String(meta.piece_id) : '';
-      if (!pieceId) {
-        const m = /"piece_id"\s*:\s*"([^"]+)"/.exec(buf.toString('latin1'));
-        pieceId = m ? m[1] : 'P03';
-      }
-      touchLive(req, pieceId);
-      live.meta = meta;
-      setLiveStep('upload', 'ok', {
-        ok: true,
-        piece_id: pieceId,
-        upload_bytes: buf.length,
-        meta: meta
-      });
-      broadcastLive();
-      sendJson(res, 200, { piece_id: pieceId, ok: true });
+      bridgeUpload(req, res, buf);
     });
     return;
   }
@@ -1880,74 +1852,18 @@ const server = http.createServer(function (req, res) {
     let body = '';
     req.on('data', function (chunk) { body += chunk; });
     req.on('end', function () {
-      if (BRIDGE) {
-        bridgeFracture(req, res, body);
-        return;
-      }
-      let pieceId = 'P03';
-      try {
-        const input = JSON.parse(body || '{}');
-        if (input.piece_id) {
-          pieceId = String(input.piece_id);
-        }
-      } catch (e) {
-      }
-      const result = {
-        piece_id: pieceId,
-        fracture_area_mm2: 1280.5,
-        iou_est: 0.78,
-        boundary_points: 256,
-        path: '30_fracture/' + pieceId + '_fracture.ply'
-      };
-      touchLive(req, pieceId);
-      setLiveStep('fracture', 'ok', result);
-      broadcastLive();
-      sendJson(res, 200, result);
+      bridgeFracture(req, res, body);
     });
     return;
   }
   if (req.method === 'GET' && p === '/report/pdf') {
     const piece = url.searchParams.get('piece_id') || url.searchParams.get('piece') || 'P03';
-    if (BRIDGE) {
-      bridgeReportPdf(req, res, piece, url.searchParams.get('fresh') === '1');
-      return;
-    }
-    serveReportPdf(req, res, piece, url.searchParams.get('fresh') === '1');
+    bridgeReportPdf(req, res, piece, url.searchParams.get('fresh') === '1');
     return;
   }
   if (req.method === 'GET' && p === '/report') {
     const pieceId = url.searchParams.get('piece_id') || 'P03';
-    if (BRIDGE) {
-      bridgeReportText(req, res, pieceId);
-      return;
-    }
-    const data = loadLatestCandidates(pieceId);
-    const top = data && data.candidates && data.candidates[0] ? data.candidates[0] : null;
-    touchLive(req, pieceId);
-    setLiveStep('report', 'ok', {
-      piece_id: pieceId,
-      summary: top
-        ? `${pieceId} 最可能与 ${top.piece_id} 缀合，置信度 ${(top.score * 100).toFixed(1)}%`
-        : '暂无候选',
-      candidate_count: data ? data.candidates.length : 0
-    });
-    broadcastLive();
-    sendJson(res, 200, {
-      piece_id: pieceId,
-      generated_at: new Date().toISOString(),
-      summary: top
-        ? `${pieceId} 最可能与 ${top.piece_id} 缀合，置信度 ${(top.score * 100).toFixed(1)}%`
-        : '暂无候选',
-      top: top,
-      candidate_count: data ? data.candidates.length : 0,
-      evidence: top ? {
-        shape: top.shape,
-        pattern: top.pattern,
-        text: top.text,
-        rmse_mm: top.rmse_mm,
-        contact_ratio: top.contact_ratio
-      } : null
-    });
+    bridgeReportText(req, res, pieceId);
     return;
   }
 
@@ -1956,20 +1872,16 @@ const server = http.createServer(function (req, res) {
 
 server.listen(PORT, '0.0.0.0', function () {
   console.log('');
-  console.log('拾缀 · 演示数据服务已启动');
+  console.log('拾缀 · 电脑端桥接与实时监测服务已启动');
   console.log('  电脑浏览: http://localhost:' + PORT);
   console.log('  实时监测: http://localhost:' + PORT + '/live');
   console.log('  3D 预览: http://localhost:' + PORT + '/3d');
   lanIps().forEach(function (ip) {
     console.log('  手机 App: http://' + ip + ':' + PORT);
   });
-  if (BRIDGE) {
-    console.log('  桥接板端: ' + BOARD_URL + '（电脑重建: ' + (RECON_MODE === 'off' ? '关闭' : 'auto/require') +
-      '，数据目录: ' + PC_DATA_DIR + '）');
-    console.log('  提示：手机上传的模型会转给板端；若开启电脑重建，视频转交板端前会先在电脑做 COLMAP 重建');
-  } else {
-    console.log('  当前为演示模式（未设置 BOARD_URL）；设置 BOARD_URL 可桥接板端算法');
-  }
+  console.log('  桥接板端: ' + BOARD_URL + '（电脑重建: ' + (RECON_MODE === 'off' ? '关闭' : 'auto/require') +
+    '，数据目录: ' + PC_DATA_DIR + '）');
+  console.log('  提示：模型/剖面全部来自板端 /assets 与 /state；需要板端先运行 python board/code/match/server.py');
   console.log('  Ctrl+C 停止');
   console.log('');
 });
