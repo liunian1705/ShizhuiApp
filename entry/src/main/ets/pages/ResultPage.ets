@@ -134,10 +134,29 @@ struct ResultPage {
 
   private pairAsset(): string {
     const c: CandidateItem | undefined = this.selected();
-    if (c === undefined || c.pair_glb === undefined) {
+    if (c === undefined) {
       return '';
     }
-    return c.pair_glb;
+    if (this.source === 'BOARD') {
+      const raw: string = c.pair_glb === undefined ? '' : c.pair_glb.trim();
+      if (raw.length > 0) {
+        if (/^https?:\/\//i.test(raw)) {
+          return raw;
+        }
+        return normalizeBoardUrl(this.baseUrl) + '/' + raw.replace(/^\/+/, '');
+      }
+      // 板端没有返回拼合 GLB 时，退回本次真实重建的单片模型
+      return normalizeBoardUrl(this.baseUrl) + '/assets/20_mesh/' + encodeURIComponent(this.pieceId) + '.glb';
+    }
+    // 只有显式演示数据才允许读取 rawfile 演示资产
+    if (c.pair_glb !== undefined && c.pair_glb.length > 0) {
+      return c.pair_glb;
+    }
+    return 'models/piece.glb';
+  }
+
+  private modelTag(): string {
+    return this.source === 'BOARD' ? '板端真实模型' : '内置演示模型';
   }
 
   private snapAnim(): string {
@@ -374,7 +393,8 @@ struct ResultPage {
         snapAnim: this.snapAnim(),
         matchNodeName: this.matchNodeName(),
         contactNodeName: this.contactNodeName(),
-        replayTick: this.replayTick
+        replayTick: this.replayTick,
+        modelTag: this.modelTag()
       })
         .width('100%')
         .height('100%')
@@ -395,7 +415,8 @@ struct ResultPage {
         snapAnim: this.snapAnim(),
         matchNodeName: this.matchNodeName(),
         contactNodeName: this.contactNodeName(),
-        replayTick: this.replayTick
+        replayTick: this.replayTick,
+        modelTag: this.modelTag()
       })
         .width('100%')
         .height('100%')

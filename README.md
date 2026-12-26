@@ -264,7 +264,7 @@ CSV 导出字段：`piece_id,candidate_id,action,reason,score,time`，带 UTF-8 
 - 设备没有 PDF Kit 时，报告页不再崩溃：会自动降级为缓存提示，并可用「浏览器」直接打开板端 `/report/pdf`；分享依赖系统有 PDF 接收方
 - 分布式流转（手机 → 平板）未实现
 - 「我的数据库」由电脑桥接服务（`tools/mock-libraries/`）持久化；导入的 GLB 会同步到板端 `/piece/upload` + `/fracture` 后才能参与板端 `library` 模式真实匹配，删除/改名暂未同步板端
-- 真实板端匹配需要 `board/requirements-board.txt` 依赖；电脑端重建需要 COLMAP + Open3D（`board/requirements-pc.txt`）；手机端 `PairViewer` 目前仍只加载 rawfile 模型，板端 `pair_glb` 主要在电脑大屏 `/live`、`/3d` 展示
+- 真实板端匹配需要 `board/requirements-board.txt` 依赖；电脑端重建需要 COLMAP + Open3D（`board/requirements-pc.txt`）；手机端结果页会按板端返回的 `pair_glb` 下载真实 GLB 到应用沙盒后加载（缺失时加载 `20_mesh/<片号>.glb` 真实重建单片），只有显式演示数据才使用 rawfile 示例模型
 - 3D 模型与剖面图在演示模式下为示意；`rawfile/models/pairs/*.glb` 与 `rawfile/audio/snap.wav` 由 `tools/make_demo_assets.py` 从 `piece.glb` 程序化切分生成，仅用于演示
 
 ## 许可证
