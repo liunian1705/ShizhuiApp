@@ -258,7 +258,7 @@
       <canvas id="canvas"></canvas>
       <div class="hud-top">
         <div class="title" id="title">等待 3D 拼合结果…</div>
-        <div class="subtitle" id="subtitle">手机端完成分析后，这里会自动加载拼合模型并播放吸附动画</div>
+        <div class="subtitle" id="subtitle">手机端完成分析后，这里会自动加载板端返回的拼合模型（若带吸附动画则播放）</div>
         <div class="chips" id="chips"></div>
       </div>
       <div class="hud-status" id="status"></div>
@@ -608,7 +608,7 @@ function markActive(key) {
 function setSection(pieceId, cand) {
   if (cand && cand.section_img) {
     $('sectionImg').src = '/assets/' + cand.section_img;
-    $('sectionCap').textContent = pieceId + ' × ' + cand.piece_id + ' · 断口配准剖面（演示示意）';
+    $('sectionCap').textContent = pieceId + ' × ' + cand.piece_id + ' · 断口配准剖面';
   } else {
     $('sectionImg').removeAttribute('src');
     $('sectionCap').textContent = '暂无剖面图';
@@ -617,7 +617,7 @@ function setSection(pieceId, cand) {
 function updateHud(pieceId, cand) {
   if (!cand) {
     $('title').textContent = '等待 3D 拼合结果…';
-    $('subtitle').textContent = '手机端完成分析后，这里会自动加载拼合模型并播放吸附动画';
+    $('subtitle').textContent = '手机端完成分析后，这里会自动加载板端返回的拼合模型（若带吸附动画则播放）';
     $('chips').innerHTML = '';
     return;
   }
@@ -636,7 +636,14 @@ function selectCandidate(pieceId, cand, isAuto) {
   selectedPiece = pieceId;
   selectedCand = cand;
   selectedKey = pieceId + '-' + cand.piece_id;
-  const url = cand.pair_glb ? '/' + cand.pair_glb : '/models/piece.glb';
+  let url = '';
+  if (cand.pair_glb) {
+    const raw = String(cand.pair_glb);
+    url = /^https?:\/\//i.test(raw) ? raw : '/' + raw.replace(/^\/+/, '');
+  } else {
+    // 板端没有生成 pair_glb 时，不拿示例模型冒充拼合结果，只显示本次上传的真实单片网格
+    url = '/assets/20_mesh/' + encodeURIComponent(pieceId) + '.glb';
+  }
   const needLoad = loadedKey !== selectedKey;
   if (needLoad) {
     loadedKey = selectedKey;
